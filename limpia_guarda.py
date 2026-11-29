@@ -35,7 +35,7 @@ IS_MAC = sys.platform == "darwin"
 
 APP_NAME = "Limpia&Guarda"
 APP_BY = "by Teskadev"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 CHUNK = 8 * 1024 * 1024
 TMP_SUFFIX = ".lgpart"
 LOG_DIR = "_limpiaguarda_logs"
@@ -2250,10 +2250,10 @@ class App:
         """Botón principal del paso. enter=False para lo que borra o mueve: eso solo se hace con un clic."""
         b = self._btn(p, text, cmd, color=color, big=True)
         b.pack(pady=(18, 0))
-        if enabled and enter:
-            self._enter = cmd
-        else:
+        if not enabled:
             self._set_btn(b, False)
+        elif enter:
+            self._enter = cmd
         return b
 
     def _link(self, p, text, cmd, color=MUTED, pack=True):

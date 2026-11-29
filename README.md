@@ -1,4 +1,4 @@
-# ▓▒░ Limpia&Guarda v1.0.0 · by Teskadev
+# ▓▒░ Limpia&Guarda v1.0.1 · by Teskadev
 
 **Analizá** qué te come el disco → **limpiá** lo que sobra → **guardá en el HDD** externo lo que no usás (verificado con SHA-256).
 Sin fe, con hashes.
