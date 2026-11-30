@@ -37,7 +37,7 @@ IS_WIN = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 
 APP_NAME = "Limpia&Guarda"
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 CHUNK = 8 * 1024 * 1024
 TMP_SUFFIX = ".lgpart"
 LOG_DIR = "_limpiaguarda_logs"
@@ -2336,7 +2336,7 @@ class App:
         self._saved_sources = None
         self.dnd_files = dnd_files
         self.dest = tk.StringVar(value=self.cfg.get("dest", ""))
-        self.mode = tk.StringVar(value=self.cfg.get("mode", MODE_MOVE))
+        self.mode = tk.StringVar(value=MODE_BACKUP)    # borrar originales se elige cada vez, no se recuerda
         self.age = tk.StringVar(value=self.cfg.get("age", AGE_OPTIONS[0][0]))
         self.full_path = tk.BooleanVar(value=self.cfg.get("full_path", False))
         self.an_root = tk.StringVar(value=self.cfg.get("an_root", str(Path.home())))
@@ -2985,6 +2985,8 @@ class App:
             self._sub(f, "Copio, verifico con SHA-256 y recién ahí borro el original." if move
                       else "Copio y verifico con SHA-256. No borro nada.")
             sources = [i.path for i in s_items] + manual
+            same = bool(dest) and any(same_device(Path(x), Path(dest)) for x in sources)
+            self._origin_option(f, move, size, bool(manual), same)
             errors, warnings = preflight(sources, dest, self.mode.get())
             for e in errors:
                 self._note(f, e, RED)
@@ -2999,8 +3001,6 @@ class App:
             if self.show_opts:
                 o = tk.Frame(f, bg=BG)
                 o.pack(pady=(px(12), 0))
-                HudChoice(o, self.mode, [(MODE_MOVE, "mover · libera espacio"),
-                                         (MODE_BACKUP, "solo copiar")]).pack(pady=(0, px(8)))
                 if not s_items:  # lo sugerido ya viene filtrado y los proyectos viajan enteros
                     HudChoice(o, self.age, [(a, a) for a, _ in AGE_OPTIONS]).pack(pady=(0, px(8)))
                 HudCheck(o, "guardar con la ruta completa", self.full_path).pack()
@@ -3026,6 +3026,8 @@ class App:
                     self._q(f, "No se guardó nada")
                 if st.get("freed"):
                     self._sub(f, f"Liberaste {human(st['freed'])} en la PC.")
+                elif n and not st.get("deleted"):
+                    self._sub(f, "Los originales siguen en la PC.")
                 bad = st.get("errors", 0) + st.get("skipped", 0)
                 if bad or st.get("cancelled"):
                     self._note(f, ("Cancelado. " if st.get("cancelled") else "") +
@@ -3036,6 +3038,35 @@ class App:
                     tk.Frame(f, bg=BG, height=px(8)).pack()
                     self._sub(f, f"Recibo: {st['log_path']}", color=FAINT, kind=DATA, size=11)
             self._link(f, "empezar de nuevo", lambda: self._go("keep", 0))
+
+    def _origin_option(self, p, on, size, manual, same):
+        """La opción de borrar los originales: a la vista, apagada de entrada y con su consecuencia escrita."""
+        box = tk.Frame(p, bg=PANEL, highlightthickness=1, highlightbackground=AMBER if on else LINE_HI, cursor="hand2")
+        box.pack(fill="x", pady=(px(6), px(4)))
+        chk = tk.Label(box, text="■" if on else "□", bg=PANEL, fg=GREEN if on else MUTED, font=font(16, DATA), width=2)
+        chk.pack(side="left", padx=(px(8), px(4)), anchor="n", pady=px(10))
+        col = tk.Frame(box, bg=PANEL)
+        col.pack(side="left", fill="x", expand=True, pady=px(10))
+        ttl = tk.Label(col, text="Borrar los originales después de verificar", bg=PANEL, fg=TEXT, font=font(14, SEMI),
+                       anchor="w")
+        ttl.pack(fill="x")
+        if same:
+            gain = "Ojo: parte está en el mismo disco que el destino, y eso no libera espacio."
+        else:
+            gain = (f"Libera {human(size)}" + (" más lo elegido a mano" if manual else "") if size
+                    else "Libera espacio") + " en esta PC."
+        txt = tk.Label(col, text=gain + " Cada archivo se borra solo si su copia en el HDD dio idéntica (SHA-256).",
+                       bg=PANEL, fg=MUTED, font=font(13), anchor="w", justify="left", wraplength=px(WRAP - 90))
+        txt.pack(fill="x")
+        ws = [box, chk, col, ttl, txt]
+        if on:
+            w = tk.Label(col, text="⚠ La única copia va a quedar en el HDD.", bg=PANEL, fg=AMBER, font=font(13),
+                         anchor="w")
+            w.pack(fill="x")
+            ws.append(w)
+        for w in ws:
+            w.bind("<Button-1>", lambda e: self.mode.set(MODE_BACKUP if on else MODE_MOVE))
+        self.origin_box = box
 
     def _toggle_opts(self):
         self.show_opts = not self.show_opts

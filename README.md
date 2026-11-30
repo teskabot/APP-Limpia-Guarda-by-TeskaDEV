@@ -1,4 +1,4 @@
-# Limpia&Guarda v1.0.1 · TESKADEV
+# Limpia&Guarda v1.1.0 · TESKADEV
 
 **Analizá** qué te come el disco → **limpiá** lo que sobra → **guardá en el HDD** externo lo que no usás (verificado con SHA-256).
 Sin fe, con hashes.
@@ -66,7 +66,7 @@ De cada grupo de copias idénticas se conserva siempre la más vieja. En explora
 
 1. **¿Dónde está tu disco externo?** El HDD, o una carpeta adentro (tipo `E:\Guardado`). Se recuerda.
 2. **¿Qué mando al HDD?** Las sugerencias del análisis (proyectos de DAW/video sin tocar hace +6 meses, **como carpeta entera** para no romper los samples, y WAV/video/RAW de 20 MB o más sin tocar hace +6 meses) más lo que sumes con **+ carpeta**, **+ archivos** o arrastrando.
-3. **¿Muevo X al HDD?** **mover y verificar**. En **opciones** elegís *mover* o *solo copiar*, el filtro por antigüedad (solo para lo elegido a mano) y si se guarda con la ruta completa.
+3. **¿Copio X al HDD?** **copiar y verificar** deja los originales donde están. Si querés liberar espacio, marcá **Borrar los originales después de verificar**: el botón pasa a **mover y verificar** y cada original se borra solo si su copia dio idéntica (SHA-256). Viene apagado cada vez que abrís la app. En **opciones** elegís el filtro por antigüedad (solo para lo elegido a mano) y si se guarda con la ruta completa.
 
 ## explorar
 
