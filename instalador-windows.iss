@@ -10,14 +10,14 @@
 AppId={{6E0B7C1A-4B8E-4C55-9C1F-2A7F3D9E5B21}
 AppName=Limpia&Guarda
 AppVersion={#MyVersion}
-AppPublisher=Teskadev
+AppPublisher=TESKADEV
 AppPublisherURL=https://github.com/teskabot/APP-Limpia-Guarda-by-TeskaDEV
 ; se instala para el usuario actual: no pide permisos de administrador
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\LimpiaGuarda
 DefaultGroupName=Limpia&Guarda
 DisableProgramGroupPage=yes
-SetupIconFile=limpiateska.ico
+SetupIconFile=limpiaguarda.ico
 UninstallDisplayIcon={app}\LimpiaGuarda.exe
 UninstallDisplayName=Limpia&Guarda
 OutputDir=out

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Limpia&Guarda · by Teskadev
+Limpia&Guarda · TESKADEV
 1) ANALIZA qué ocupa espacio y recomienda qué borrar o mandar al Vault.
 2) VAULT: copia al disco externo, verifica byte a byte (SHA-256) y recién ahí borra.
 "Construyo lo que ofrezco."
@@ -13,6 +13,7 @@ import heapq
 import json
 import os
 import queue
+import re
 import shutil
 import stat
 import subprocess
@@ -24,6 +25,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+import teska_tokens as T
+
 try:
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
@@ -34,7 +37,6 @@ IS_WIN = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 
 APP_NAME = "Limpia&Guarda"
-APP_BY = "by Teskadev"
 VERSION = "1.0.1"
 CHUNK = 8 * 1024 * 1024
 TMP_SUFFIX = ".lgpart"
@@ -1568,29 +1570,111 @@ def reveal(path):
 
 
 # ───────────────────────────── GUI ─────────────────────────────
-# Estética v1.0: terminal limpia. Negro, texto claro y pocos colores, cada uno con UN significado:
-#   VERDE = lo principal (botones, limpiar, listo) · NARANJA = números y avisos · CIAN = el HDD · ROJO = error
+# Identidad TESKADEV (familia APP // 01). Los colores salen de teska_tokens.py: acá no se escribe ninguno a mano.
+#   VERDE = acción principal y lo activo · ÁMBAR = avisos, revisar y procesando · ROJO = borrar y errores
+#   CELESTE = color propio del producto: la pantalla del disco y todo lo del HDD. Nunca informa un estado.
 # Cada pestaña es un asistente: una pregunta por pantalla y un botón principal.
 
-BG = "#06090a"
-PANEL = "#0c1213"
-PANEL_HI = "#131c1d"
-LINE = "#1b2a2b"
-LINE_HI = "#2c4446"
-DOT = "#10201f"
-TEXT = "#e9efe9"
-MUTED = "#6f817e"
-FAINT = "#3a4a47"
-GREEN = "#a8f03c"    # 1º lo principal: botones, pestaña activa, limpiar, listo
-ORANGE = "#ff8a3d"   # 2º números, contadores, revisar y avisos
-CYAN = "#4fd2e0"     # 3º todo lo del HDD
-RED = "#ff4b5c"      # borrar / error
-TEAL = GREEN         # acento de los widgets propios
-LIME = GREEN
-FG, WARN, ERR = GREEN, ORANGE, RED   # alias semánticos (log y avisos)
+BG, PANEL, PANEL_HI, INSET = T.BASE, T.SURFACE, T.ELEVATED, T.INSET
+LINE, LINE_HI = T.LINE, T.LINE_HI
+TEXT, MUTED, FAINT = T.TX, T.TX_2, T.TX_3
+GREEN, AMBER, RED = T.GREEN, T.AMBER, T.RED
+OWN, OWN_INK = T.PRODUCT["limpiaguarda"]
 
-MONO = "Consolas" if IS_WIN else ("Menlo" if IS_MAC else "DejaVu Sans Mono")
+FAMILY = "APP // 01"
+SIGNATURE = "TESKADEV // VALENTÍN ALSINA"
+JP_PRODUCT = "整理"     # seiri: ordenar y descartar (tokens.json → productos)
+JP_BRAND = "テスカ"     # Tesuka (tokens.json → jp.marca)
+
+# ── tipografía. Las TTF viajan en fuentes/ y se registran solo para este proceso (load_fonts).
+READ, SEMI, DATA, DATA_B, TITLE, JP = "read", "semi", "data", "data_b", "title", "jp"
+# por cada uso: candidatos (familia, peso) en orden. Windows nombra aparte los pesos intermedios
+# ("Geist SemiBold"); macOS los agrupa en la familia. El último es la fuente del sistema.
+_MONO_SYS = "Consolas" if IS_WIN else ("Menlo" if IS_MAC else "DejaVu Sans Mono")
+_READ_SYS = "Segoe UI" if IS_WIN else ("Helvetica Neue" if IS_MAC else "DejaVu Sans")
+_FACES = {
+    READ: [("Geist", "normal"), (_READ_SYS, "normal")],
+    SEMI: [("Geist SemiBold", "normal"), ("Geist", "bold"), (_READ_SYS, "bold")],
+    DATA: [("JetBrains Mono Medium", "normal"), ("JetBrains Mono", "normal"), (_MONO_SYS, "normal")],
+    DATA_B: [("JetBrains Mono", "bold"), (_MONO_SYS, "bold")],
+    TITLE: [("Archivo ExtraBold", "normal"), ("Archivo", "bold"), (_READ_SYS, "bold")],
+    JP: [("Zen Kaku Gothic New", "normal"), ("Yu Gothic UI", "normal"), ("Hiragino Sans", "normal"),
+         ("Noto Sans CJK JP", "normal"), (_READ_SYS, "normal")],
+}
+_FACE = {k: v[-1] for k, v in _FACES.items()}   # lo elegido; hasta setup_ui(), lo del sistema
 _FONTS: dict = {}
+SCALE = 1.0          # 1.0 = 100 %, 1.5 = 150 %… (setup_ui)
+REDUCE_MOTION = False
+
+
+def asset(*parts) -> Path:
+    """Archivo que viaja con la app: junto al .py, o dentro del paquete de PyInstaller."""
+    return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)).joinpath(*parts)
+
+
+def load_fonts() -> int:
+    """Registra las TTF de fuentes/ solo para este proceso (no instala nada). Devuelve cuántas entraron.
+    Windows: GDI con FR_PRIVATE. Mac: CoreText con alcance de proceso. Si falla, quedan las del sistema.
+    En Mac hay que llamarla antes de crear la ventana."""
+    n = 0
+    try:
+        files = sorted(asset("fuentes").glob("*.ttf"))
+        import ctypes
+        if IS_WIN:
+            add = ctypes.windll.gdi32.AddFontResourceExW
+            for f in files:
+                n += bool(add(str(f), 0x10, 0))     # 0x10 = FR_PRIVATE
+        elif IS_MAC:
+            base = "/System/Library/Frameworks/{0}.framework/{0}"
+            cf, ct = (ctypes.CDLL(base.format(x)) for x in ("CoreFoundation", "CoreText"))
+            cf.CFURLCreateFromFileSystemRepresentation.restype = ctypes.c_void_p
+            cf.CFURLCreateFromFileSystemRepresentation.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long,
+                                                                   ctypes.c_ubyte]
+            cf.CFRelease.argtypes = [ctypes.c_void_p]
+            ct.CTFontManagerRegisterFontsForURL.restype = ctypes.c_bool
+            ct.CTFontManagerRegisterFontsForURL.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p]
+            for f in files:
+                raw = os.fsencode(str(f))
+                url = cf.CFURLCreateFromFileSystemRepresentation(None, raw, len(raw), 0)
+                if url:
+                    n += bool(ct.CTFontManagerRegisterFontsForURL(url, 1, None))    # 1 = alcance de proceso
+                    cf.CFRelease(url)
+    except Exception:  # noqa: BLE001
+        pass
+    return n
+
+
+def system_reduce_motion() -> bool:
+    """¿El sistema pide menos movimiento? (Windows: efectos de animación · Mac: reducir movimiento)"""
+    try:
+        if IS_WIN:
+            import ctypes
+            on = ctypes.c_int(1)
+            if ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(on), 0):
+                return not on.value     # SPI_GETCLIENTAREAANIMATION
+        elif IS_MAC:
+            r = subprocess.run(["defaults", "read", "com.apple.universalaccess", "reduceMotion"],
+                               capture_output=True, text=True, timeout=2)
+            return r.stdout.strip() == "1"
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+def setup_ui(root):
+    """Escala, fuentes y movimiento. Se llama una vez, antes de dibujar."""
+    global SCALE, REDUCE_MOTION
+    SCALE = 1.0 if IS_MAC else max(1.0, root.winfo_fpixels("1i") / 96)
+    REDUCE_MOTION = system_reduce_motion()
+    have = set(tkfont.families(root))
+    for k, opts in _FACES.items():
+        _FACE[k] = next((o for o in opts if o[0] in have), opts[-1])
+    _FONTS.clear()
+
+
+def px(n) -> int:
+    """Píxeles de diseño (a 100 %) → píxeles de esta pantalla."""
+    return max(1, round(n * SCALE)) if n > 0 else 0
 
 
 def mix(c1, c2, t):
@@ -1600,16 +1684,23 @@ def mix(c1, c2, t):
     return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(a, b))
 
 
-def font(size, bold=False, display=False):
-    """Todo en monoespaciada de terminal; display = negrita."""
-    return (MONO, size, "bold" if (bold or display) else "normal")
+def font(size, kind=READ, underline=False):
+    """Tamaño en píxeles de diseño. READ/SEMI = Geist · DATA/DATA_B = JetBrains Mono · TITLE = Archivo · JP."""
+    fam, weight = _FACE[kind]
+    out = (fam, -px(max(size, T.SIZE_LABEL)), weight)
+    return out + ("underline",) if underline else out
+
+
+def measure(fnt):
+    f = _FONTS.get(fnt)
+    if f is None:
+        f = _FONTS[fnt] = tkfont.Font(font=fnt)
+    return f
 
 
 def fit(text, fnt, maxw):
     """Recorta el texto con … para que entre en maxw píxeles."""
-    f = _FONTS.get(fnt)
-    if f is None:
-        f = _FONTS[fnt] = tkfont.Font(font=fnt)
+    f = measure(fnt)
     if maxw <= 0:
         return ""
     if f.measure(text) <= maxw:
@@ -1624,77 +1715,99 @@ def fit(text, fnt, maxw):
     return text[:lo] + "…" if lo else ""
 
 
-def hud_dots(c, x0, y0, x1, y1, color=DOT, step=18):
-    for x in range(int(x0) + step // 2, int(x1), step):
-        for y in range(int(y0) + step // 2, int(y1), step):
-            c.create_rectangle(x, y, x + 1, y + 1, fill=color, outline="")
+def ease(t) -> float:
+    """cubic-bezier(.16, 1, .3, 1): sin rebote, frena seco."""
+    if t <= 0 or t >= 1:
+        return 0.0 if t <= 0 else 1.0
+    lo, hi = 0.0, 1.0
+    for _ in range(18):
+        u = (lo + hi) / 2
+        x = 3 * u * (1 - u) ** 2 * .16 + 3 * u * u * (1 - u) * .3 + u ** 3
+        lo, hi = (u, hi) if x < t else (lo, u)
+    u = (lo + hi) / 2
+    return 3 * u * (1 - u) ** 2 + 3 * u * u * (1 - u) + u ** 3
 
 
-def hud_frame(c, x0, y0, x1, y1, color=TEAL, line=LINE, k=10, fill=""):
-    """Marco fino con las cuatro esquinas marcadas."""
-    c.create_rectangle(x0, y0, x1, y1, outline=line, fill=fill)
-    for x, y, dx, dy in ((x0, y0, 1, 1), (x1, y0, -1, 1), (x0, y1, 1, -1), (x1, y1, -1, -1)):
-        c.create_line(x, y + dy * k, x, y, x + dx * k, y, fill=color, width=2)
+def segments(c, x0, y0, x1, y1, n, color_of, gap=T.SIZE_SEG_GAP):
+    """Barra segmentada. color_of(i) da el color del segmento i (0 = izquierda)."""
+    g = px(gap)
+    w = (x1 - x0 - g * (n - 1)) / n
+    for i in range(n):
+        x = x0 + i * (w + g)
+        c.create_rectangle(round(x), y0, round(x + w), y1, fill=color_of(i), outline="")
 
 
-def hud_hatch(c, x0, y0, x1, y1, color, step=6, tag=None):
-    """Barra rayada en diagonal (como las barras de los HUD)."""
-    if x1 - x0 < 1:
-        return
-    c.create_rectangle(x0, y0, x1, y1, fill=mix(color, BG, 0.78), outline="", tags=tag)
-    h = y1 - y0
-    sx = x0 - h
-    while sx < x1:
-        t0, t1 = max(0, x0 - sx), min(h, x1 - sx)
-        if t0 < t1:
-            c.create_line(sx + t0, y1 - t0, sx + t1, y1 - t1, fill=color, width=2, tags=tag)
-        sx += step
-
-
-def glow_text(c, x, y, text, color, fnt, anchor="nw"):
-    """Texto con halo tenue alrededor. Devuelve los ids, el principal al final."""
-    ids = []
-    for r, t in ((2, 0.86), (1, 0.62)):
-        halo = mix(color, BG, t)
-        ids += [c.create_text(x + dx, y + dy, text=text, fill=halo, font=fnt, anchor=anchor)
-                for dx, dy in ((-r, 0), (r, 0), (0, r), (0, -r))]
-    ids.append(c.create_text(x, y, text=text, fill=color, font=fnt, anchor=anchor))
-    return ids
+def round_rect(c, x0, y0, x1, y1, r, **kw):
+    pts = [x0 + r, y0, x0 + r, y0, x1 - r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y0 + r, x1, y1 - r, x1, y1 - r,
+           x1, y1, x1 - r, y1, x1 - r, y1, x0 + r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y1 - r, x0, y0 + r,
+           x0, y0 + r, x0, y0]
+    return c.create_polygon(pts, smooth=True, **kw)
 
 
 if tk is not None:
     import tkinter.font as tkfont
 
-    class FlatButton(tk.Label):
-        """Botón dibujado con un Label: se ve igual en Windows y Mac (los tk.Button de macOS ignoran los colores)."""
+    class FlatButton(tk.Canvas):
+        """Botón dibujado (los tk.Button de macOS ignoran los colores): 32 px, radio 4 y baja 1 px al apretarlo."""
 
-        def __init__(self, parent, command=None, **kw):
+        KEYS = ("text", "font", "bg", "fg", "state", "disabledforeground", "highlightbackground")
+
+        def __init__(self, parent, command=None, height=T.SIZE_CONTROL, padx=12, **kw):
             self._active = (kw.pop("activebackground", TEXT), kw.pop("activeforeground", BG))
             self._saved = None  # colores de antes del hover
-            super().__init__(parent, **kw)
+            self._down = False
             self._command = command
+            self._o = {"text": "", "font": font(12, DATA_B), "bg": PANEL, "fg": TEXT, "state": "normal",
+                       "disabledforeground": FAINT, "highlightbackground": LINE_HI}
+            self._o.update({k: kw.pop(k) for k in self.KEYS if k in kw})
+            super().__init__(parent, bg=parent.cget("bg"), highlightthickness=0, bd=0, height=px(height),
+                             width=measure(self._o["font"]).measure(self._o["text"]) + 2 * px(padx), **kw)
+            self.bind("<Configure>", lambda e: self._draw())
             self.bind("<Enter>", lambda e: self._set_hover(True))
             self.bind("<Leave>", lambda e: self._set_hover(False))
+            self.bind("<ButtonPress-1>", lambda e: self._press(True))
             self.bind("<ButtonRelease-1>", self._click)
 
+        def _draw(self):
+            self.delete("all")
+            o, w, h = self._o, self.winfo_width(), self.winfo_height()
+            on = o["state"] != "disabled"
+            round_rect(self, 0, 0, w - 1, h - 1, px(T.SIZE_RADIUS), fill=o["bg"], outline=o["highlightbackground"])
+            self.create_text(w / 2, h / 2 + (1 if self._down else 0), text=o["text"], font=o["font"],
+                             fill=o["fg"] if on else o["disabledforeground"])
+
+        def _press(self, on):
+            if on and self._o["state"] == "disabled":
+                return
+            self._down = on
+            self._draw()
+
         def _set_hover(self, on):
-            if on and self._saved is None and str(self.cget("state")) != "disabled":
-                self._saved = (self.cget("bg"), self.cget("fg"))
-                super().configure(bg=self._active[0], fg=self._active[1])
+            if on and self._saved is None and self._o["state"] != "disabled":
+                self._saved = (self._o["bg"], self._o["fg"])
+                self._o["bg"], self._o["fg"] = self._active
             elif not on and self._saved is not None:
-                bg, fg = self._saved
+                self._o["bg"], self._o["fg"] = self._saved
                 self._saved = None
-                super().configure(bg=bg, fg=fg)
+            if not on:
+                self._down = False
+            self._draw()
 
         def _click(self, e):
             inside = 0 <= e.x < self.winfo_width() and 0 <= e.y < self.winfo_height()
-            if inside and str(self.cget("state")) != "disabled" and self._command:
+            self._press(False)
+            if inside and self._o["state"] != "disabled" and self._command:
                 self._set_hover(False)
                 self._command()
 
         def invoke(self):
-            if str(self.cget("state")) != "disabled" and self._command:
+            if self._o["state"] != "disabled" and self._command:
                 return self._command()
+
+        def cget(self, key):
+            return self._o[key] if key in self._o else super().cget(key)
+
+        __getitem__ = cget
 
         def configure(self, cnf=None, **kw):
             if "command" in kw:
@@ -1704,7 +1817,12 @@ if tk is not None:
                                 kw.pop("activeforeground", self._active[1]))
             if self._saved is not None and (kw.get("state") == "disabled" or {"bg", "fg"} & set(kw)):
                 self._set_hover(False)  # un cambio explícito de colores o estado le gana al hover
-            return super().configure(cnf, **kw)
+            mine = {k: kw.pop(k) for k in self.KEYS if k in kw}
+            if mine:
+                self._o.update(mine)
+                self._draw()
+            if cnf or kw or not mine:
+                return super().configure(cnf, **kw)
 
         config = configure
 
@@ -1730,8 +1848,8 @@ if tk is not None:
             self.top = t = tk.Toplevel(self.w)
             t.wm_overrideredirect(True)
             t.configure(bg=LINE_HI)
-            tk.Label(t, text=self.text, bg=PANEL, fg=TEXT, font=font(9), justify="left", wraplength=380,
-                     padx=10, pady=6).pack(padx=1, pady=1)
+            tk.Label(t, text=self.text, bg=PANEL_HI, fg=TEXT, font=font(12), justify="left", wraplength=px(380),
+                     padx=px(10), pady=px(6)).pack(padx=1, pady=1)
             t.wm_geometry(f"+{x}+{y}")
 
         def _hide(self, e=None):
@@ -1745,18 +1863,18 @@ if tk is not None:
     class HudTabs:
         """Pestañas propias (las de ttk no se dejan pintar bien): texto + subrayado del activo."""
 
-        def __init__(self, bar, body, on_change=None, size=10):
+        def __init__(self, bar, body, on_change=None, size=13):
             self.bar, self.body, self.on_change, self.size = bar, body, on_change, size
             self.tabs: list = []   # (frame, label, subrayado)
             self.cur = None
 
         def add(self, frame, text, tip=None):
             cell = tk.Frame(self.bar, bg=BG)
-            cell.pack(side="left", padx=(0, 2))
-            lbl = tk.Label(cell, text=text, bg=BG, fg=MUTED, font=font(self.size), padx=14, pady=8,
+            cell.pack(side="left", padx=(0, px(8)))
+            lbl = tk.Label(cell, text=text, bg=BG, fg=MUTED, font=font(self.size, DATA), padx=px(10), pady=px(8),
                            cursor="hand2")
             lbl.pack()
-            line = tk.Frame(cell, bg=BG, height=2)
+            line = tk.Frame(cell, bg=BG, height=px(2))
             line.pack(fill="x")
             i = len(self.tabs)
             lbl.bind("<Button-1>", lambda e: self.select(i))
@@ -1774,9 +1892,6 @@ if tk is not None:
             """Pestaña sin botón en la barra (se abre desde un link)."""
             cell = tk.Frame(self.bar, bg=BG)
             self.tabs.append((frame, tk.Label(cell), tk.Frame(cell)))
-
-        def sep(self, text):
-            tk.Label(self.bar, text=text, bg=BG, fg=FAINT, font=font(8, True), padx=8).pack(side="left")
 
         def index(self):
             return self.cur
@@ -1800,21 +1915,28 @@ if tk is not None:
         def _paint(self, i, hover=False):
             _f, lbl, line = self.tabs[i]
             on = i == self.cur
-            lbl.configure(fg=GREEN if on else (TEXT if hover else MUTED), bg=BG)
+            lbl.configure(fg=TEXT if on or hover else MUTED, bg=BG)
             line.configure(bg=GREEN if on else BG)
 
-    class HudProgress(tk.Canvas):
-        """Barra de progreso rayada. Imita lo que se usaba de ttk.Progressbar (mode, start, stop, value)."""
+    class DiskScreen(tk.Canvas):
+        """La pantalla: el disco en segmentos, el estado y un número real. También es la barra de progreso
+        (mode, start, stop y value, como la ttk.Progressbar que reemplaza)."""
 
-        def __init__(self, parent):
-            super().__init__(parent, height=8, bg=BG, highlightthickness=0)
-            self._value, self._mode, self._job, self._phase = 0, "determinate", None, 0
+        N = 64
+
+        def __init__(self, parent, app):
+            super().__init__(parent, height=px(96), bg=INSET, highlightthickness=1, highlightbackground=LINE, bd=0)
+            self.app = app
+            self._value, self._mode, self._job, self._phase, self._pend = 0, "determinate", None, 0, None
             self.bind("<Configure>", lambda e: self._draw())
+            self.tag_bind("hdd", "<Button-1>", lambda e: app._pick_dest())
+            self.tag_bind("hdd", "<Enter>", lambda e: super(DiskScreen, self).configure(cursor="hand2"))
+            self.tag_bind("hdd", "<Leave>", lambda e: super(DiskScreen, self).configure(cursor=""))
 
         def __setitem__(self, k, v):
             if k == "value":
                 self._value = v
-                self._draw()
+                self.refresh()
             else:
                 super().__setitem__(k, v)
 
@@ -1824,7 +1946,7 @@ if tk is not None:
         def configure(self, cnf=None, **kw):
             if "mode" in kw:
                 self._mode = kw.pop("mode")
-                self._draw()
+                self.refresh()
             kw.pop("maximum", None)
             if cnf or kw:
                 return super().configure(cnf, **kw)
@@ -1833,7 +1955,8 @@ if tk is not None:
 
         def start(self, interval=12):
             self.stop()
-            self._tick(max(25, interval * 3))
+            if not REDUCE_MOTION:
+                self._tick(max(25, interval * 4))
 
         def _tick(self, ms):
             self._phase += 1
@@ -1844,62 +1967,149 @@ if tk is not None:
             if self._job:
                 self.after_cancel(self._job)
                 self._job = None
+            self.refresh()
+
+        def refresh(self):
+            """Redibuja en el próximo respiro: los avisos del motor llegan de a miles."""
+            if self._pend is None:
+                self._pend = self.after(40, self._draw)
+
+        def _draw(self):
+            if self._pend is not None:
+                self.after_cancel(self._pend)
+                self._pend = None
+            self.delete("all")
+            w, h = self.winfo_width(), self.winfo_height()
+            if w < 50:
+                return
+            app, m, n = self.app, px(16), self.N
+            self.create_line(0, 1, w, 1, fill=LINE_HI)
+            y1, y2 = px(20), h - px(17)
+            by0, by1 = px(37), h - px(33)
+            # arriba a la izquierda, el estado: forma + japonés + español
+            jp, es, col = app._state()
+            self.create_rectangle(m, y1 - px(4), m + px(8), y1 + px(4), fill=col, outline="")
+            x = m + px(16)
+            if jp:
+                i = self.create_text(x, y1, text=jp, fill=TEXT, font=font(15, JP), anchor="w")
+                x = self.bbox(i)[2] + px(8)
+            self.create_text(x, y1, text=es, fill=MUTED, font=font(12, DATA), anchor="w")
+            # arriba a la derecha, lo liberado en total
+            i = self.create_text(w - m, y1, text=human(app._freed_total), fill=TEXT, font=font(14, DATA_B), anchor="e")
+            self.create_text(self.bbox(i)[0] - px(8), y1, text="liberado", fill=FAINT, font=font(11, DATA), anchor="e")
+            # los segmentos
+            off, kind = T.ELEVATED, app.busy_kind
+            used = app.disk[2] / app.disk[1] if app.disk and app.disk[1] else 0
+            lit = round(used * n)
+            if kind == "delete" and app.prog:                   # se vacían de derecha a izquierda
+                i, tot = app.prog
+                lit = n - int((i - 1) * n / max(1, tot))
+            elif kind == "vault":
+                lit = int(min(1000, self._value) * n / 1000)
+            head = self._phase % (lit + 8) if kind == "analyze" and self._job and lit else None
+
+            def color_of(i):
+                if i >= lit:
+                    return off
+                if kind == "analyze":
+                    near = head is not None and 0 <= head - i < 5
+                    return OWN if near or head is None else mix(OWN, INSET, .55)
+                return OWN
+            segments(self, m, by0, w - m, by1, n, color_of)
+            # abajo: el número real y el HDD
+            d = app.dest.get()
+            if not d:
+                txt, col = "○ sin elegir", MUTED
+            elif os.path.isdir(d):
+                txt, col = "● " + fit(d, font(12, DATA), px(220)), OWN
+            else:
+                txt, col = "○ no está conectado", AMBER
+            i = self.create_text(w - m, y2, text=txt, fill=col, font=font(12, DATA), anchor="e", tags="hdd")
+            j = self.create_text(self.bbox(i)[0] - px(8), y2, text="hdd", fill=FAINT, font=font(11, DATA), anchor="e",
+                                 tags="hdd")
+            room = self.bbox(j)[0] - m - px(16)
+            self.create_text(m, y2, text=fit(app._screen_text(), font(12, DATA), room), fill=TEXT,
+                             font=font(12, DATA), anchor="w")
+
+    class DrainBar(tk.Canvas):
+        """El gesto: los segmentos de lo elegido se vacían de derecha a izquierda. left = lo que no se pudo (0 a 1)."""
+
+        N, MS = 22, 900
+
+        def __init__(self, parent, freed, left=0.0, animate=True):
+            super().__init__(parent, height=px(92), bg=BG, highlightthickness=0, bd=0)
+            self.freed, self.left = freed, min(1.0, max(0.0, left))
+            self.t0 = time.monotonic() if animate and not REDUCE_MOTION else None
+            self.bind("<Configure>", lambda e: self._draw())
+            if self.t0:
+                self.after(16, self._step)
+
+        def _t(self):
+            return 1.0 if self.t0 is None else min(1.0, (time.monotonic() - self.t0) * 1000 / self.MS)
+
+        def _step(self):
             self._draw()
+            if self._t() < 1:
+                self.after(16, self._step)
 
         def _draw(self):
             self.delete("all")
-            w, h = self.winfo_width(), self.winfo_height()
-            if w < 4:
+            w, h, k = self.winfo_width(), self.winfo_height(), ease(self._t())
+            if w < 20:
                 return
-            self.create_rectangle(0, 0, w - 1, h - 1, outline=LINE, fill=PANEL)
-            if self._mode == "indeterminate" and self._job:
-                seg = max(80, w // 6)
-                x = (self._phase * 10) % (w + seg) - seg
-                hud_hatch(self, max(1, x), 1, min(w - 1, x + seg), h - 1, TEAL)
-            elif self._value > 0:
-                hud_hatch(self, 1, 1, 1 + (w - 2) * min(1000, self._value) / 1000, h - 1, TEAL)
+            self.create_text(w / 2, px(24), text="−" + human(self.freed * k), fill=TEXT, font=font(34, DATA_B))
+            stay = min(self.N, -int(-self.left * self.N // 1))      # cualquier resto se ve
+            lit = self.N - round(k * (self.N - stay))
+            segments(self, 0, h - px(34), w, h, self.N, lambda i: OWN if i < lit else T.ELEVATED, gap=3)
 
     class HudCheck(tk.Label):
-        """Casilla [■] / [ ] atada a un BooleanVar."""
+        """Casilla ■ / □ atada a un BooleanVar."""
 
-        def __init__(self, parent, text, var, color=TEAL, bg=BG):
-            super().__init__(parent, bg=bg, font=font(10), cursor="hand2", anchor="w")
-            self.var, self.text, self.color = var, text, color
+        def __init__(self, parent, text, var, bg=BG):
+            super().__init__(parent, bg=bg, font=font(13), cursor="hand2", anchor="w")
+            self.var, self.text = var, text
             self.bind("<Button-1>", lambda e: var.set(not var.get()))
-            var.trace_add("write", lambda *a: self._paint())
+            var.trace_add("write", lambda *a: self.winfo_exists() and self._paint())
             self._paint()
 
         def _paint(self):
             on = bool(self.var.get())
-            self.configure(text=("[■] " if on else "[ ] ") + self.text, fg=self.color if on else MUTED)
+            self.configure(text=("■  " if on else "□  ") + self.text, fg=TEXT if on else MUTED)
 
     class HudChoice(tk.Frame):
-        """Selector segmentado: un botón prendido por vez, atado a un StringVar."""
+        """Selector segmentado: una opción activa por vez, atada a un StringVar."""
 
-        def __init__(self, parent, var, options, color=TEAL):
+        def __init__(self, parent, var, options):
             super().__init__(parent, bg=LINE, highlightthickness=1, highlightbackground=LINE)
-            self.var, self.color, self.cells = var, color, {}
+            self.var, self.cells = var, {}
             for i, (val, label) in enumerate(options):
-                cell = tk.Label(self, text=label, font=font(9, True), padx=10, pady=4, cursor="hand2")
+                cell = tk.Frame(self, bg=PANEL)
                 cell.pack(side="left", padx=(0 if i == 0 else 1, 0))
-                cell.bind("<Button-1>", lambda e, v=val: var.set(v))
-                self.cells[val] = cell
-            var.trace_add("write", lambda *a: self._paint())
+                lbl = tk.Label(cell, text=label, font=font(12, DATA), padx=px(10), pady=px(5), cursor="hand2")
+                lbl.pack()
+                line = tk.Frame(cell, height=px(2))
+                line.pack(fill="x")
+                lbl.bind("<Button-1>", lambda e, v=val: var.set(v))
+                self.cells[val] = (cell, lbl, line)
+            var.trace_add("write", lambda *a: self.winfo_exists() and self._paint())
             self._paint()
 
         def _paint(self):
-            for v, cell in self.cells.items():
+            for v, (cell, lbl, line) in self.cells.items():
                 on = self.var.get() == v
-                cell.configure(bg=self.color if on else PANEL, fg=BG if on else MUTED)
+                bg = PANEL_HI if on else PANEL
+                cell.configure(bg=bg)
+                lbl.configure(bg=bg, fg=TEXT if on else MUTED)
+                line.configure(bg=GREEN if on else PANEL)
 
 MAX_ROWS = 300
 
-# colores del mapa (relleno de cada tipo de bloque)
-MAP_COLORS = [("media / RAW", "#17566a"), ("proyecto DAW/video", "#5b3a78"),
-              ("instalador / comprimido", "#7a4a1a"), ("otro archivo", "#1d5a4f"),
-              ("carpeta (detalle chico)", "#13353a"), ("archivos chicos juntos", "#111b1d")]
-MAP_DIR_BG = ("#081013", "#0c171a")
-MAP_HEAD = 15
+# colores del mapa (relleno de cada tipo de bloque). Son datos, no estados: mezclas de tokens que no son de señal
+MAP_COLORS = [("media / RAW", mix(OWN, BG, .68)), ("proyecto DAW/video", mix(T.PRODUCT["retina"][0], BG, .52)),
+              ("instalador / comprimido", mix(T.PRODUCT["barras"][0], BG, .55)), ("otro archivo", mix(T.TX_3, BG, .88)),
+              ("carpeta (detalle chico)", mix(OWN, BG, .80)), ("archivos chicos juntos", T.INSET)]
+MAP_DIR_BG = (T.INSET, T.BASE)
+MAP_HEAD = 17
 MAP_MAX_ITEMS = 5000
 
 
@@ -1920,25 +2130,26 @@ def map_fill(node) -> str:
 
 class TreeMapView:
     """Mapa de bloques tipo WizTree: cada rectángulo ocupa lo que ocupa en disco.
-    Clic = seleccionar · doble clic = entrar a la carpeta · clic derecho / SUBIR = volver."""
+    Clic = seleccionar · doble clic = entrar a la carpeta · clic derecho / subir = volver."""
 
     def __init__(self, app, parent):
         self.app = app
         top = tk.Frame(parent, bg=BG)
-        top.pack(fill="x", pady=(0, 6))
-        self.b_up = app._btn(top, "▲ SUBIR", self.up)
+        top.pack(fill="x", pady=(0, px(6)))
+        self.b_up = app._btn(top, "▲ subir", self.up)
         self.b_up.pack(side="left")
         Tip(self.b_up, "Vuelve a la carpeta de arriba (también con clic derecho sobre el mapa).")
         self.crumb = tk.StringVar(value="")
-        tk.Label(top, textvariable=self.crumb, bg=BG, fg=TEXT, font=font(9), anchor="w").pack(
-            side="left", fill="x", expand=True, padx=10)
+        tk.Label(top, textvariable=self.crumb, bg=BG, fg=TEXT, font=font(11, DATA), anchor="w").pack(
+            side="left", fill="x", expand=True, padx=px(10))
         self.canvas = tk.Canvas(parent, bg=BG, highlightthickness=1, highlightbackground=LINE, cursor="crosshair")
         self.canvas.pack(fill="both", expand=True)
         leg = tk.Frame(parent, bg=BG)
-        leg.pack(fill="x", pady=(6, 0))
+        leg.pack(fill="x", pady=(px(6), 0))
         for name, color in MAP_COLORS:
-            tk.Label(leg, text="  ", bg=color).pack(side="left", padx=(0, 4))
-            tk.Label(leg, text=name, bg=BG, fg=MUTED, font=font(8)).pack(side="left", padx=(0, 12))
+            tk.Frame(leg, bg=color, width=px(12), height=px(12), highlightthickness=1,
+                     highlightbackground=LINE_HI).pack(side="left", padx=(0, px(5)))
+            tk.Label(leg, text=name, bg=BG, fg=MUTED, font=font(11)).pack(side="left", padx=(0, px(12)))
         self.stack: list = []
         self.items: dict = {}
         self.sel = None
@@ -1996,10 +2207,9 @@ class TreeMapView:
         self.app._set_btn(self.b_up, len(self.stack) > 1)
         if not self.stack:
             self.crumb.set("")
-            hud_dots(c, 0, 0, w, h)
-            c.create_text(w / 2, h / 2 - 10, text="sin datos", fill=MUTED, font=font(16))
-            c.create_text(w / 2, h / 2 + 18, text="analizá una carpeta en LIMPIAR para ver el mapa", fill=MUTED,
-                          font=font(10))
+            c.create_text(w / 2, h / 2 - px(12), text="Todavía no espié nada", fill=TEXT, font=font(20, TITLE))
+            c.create_text(w / 2, h / 2 + px(16), text="Analizá una carpeta en LIMPIAR y acá aparece el mapa.",
+                          fill=MUTED, font=font(14))
             self._hl = self._sel_rect = None
             return
         cur = self.stack[-1]
@@ -2009,7 +2219,7 @@ class TreeMapView:
         self._count = 0
         self._draw(cur, 1, 1, w - 2, h - 2, 0, None)
         self._hl = c.create_rectangle(-9, -9, -9, -9, outline=TEXT, width=1)
-        self._sel_rect = c.create_rectangle(-9, -9, -9, -9, outline=ORANGE, width=2)
+        self._sel_rect = c.create_rectangle(-9, -9, -9, -9, outline=GREEN, width=px(2))
         if self.sel is not None:
             for node, box, _parent in self.items.values():
                 if node is self.sel:
@@ -2027,28 +2237,28 @@ class TreeMapView:
         rid = c.create_rectangle(x, y, x + w, y + h, fill=fill, outline=BG if not container else LINE)
         self.items[rid] = entry
         if container:
-            if w > 34 and h > MAP_HEAD + 10:
-                self._label(x + 3, y + 1, w - 6, f"{node.name}  {human(node.size)}", CYAN, entry)
-                inner = (x + 2, y + MAP_HEAD, w - 4, h - MAP_HEAD - 2)
+            if w > px(34) and h > px(MAP_HEAD + 10):
+                self._label(x + 3, y + 1, w - 6, f"{node.name}  {human(node.size)}", MUTED, entry)
+                inner = (x + 2, y + px(MAP_HEAD), w - 4, h - px(MAP_HEAD) - 2)
             elif w > 8 and h > 8:
                 inner = (x + 1, y + 1, w - 2, h - 2)
             else:
                 return
             for cx, cy, cw, ch, kid in squarify([(k.size, k) for k in node.kids], *inner):
                 self._draw(kid, cx, cy, cw, ch, depth + 1, node)
-        elif w > 44 and h > 15:
+        elif w > px(44) and h > px(17):
             name = node.name if node.kind != "rest" else "otros (chicos)"
             self._label(x + 3, y + 2, w - 6, name, TEXT, entry)
-            if h > 30:
-                self._label(x + 3, y + 15, w - 6, human(node.size), MUTED, entry)
+            if h > px(34):
+                self._label(x + 3, y + px(16), w - 6, human(node.size), TEXT, entry)
 
     def _label(self, x, y, w, text, color, entry):
-        maxc = int(w / 6.5)
+        maxc = int(w / max(1, measure(font(11, DATA)).measure("0")))
         if maxc < 3:
             return
         if len(text) > maxc:
             text = text[:maxc - 1] + "…"
-        tid = self.canvas.create_text(x, y, text=text, anchor="nw", fill=color, font=font(8))
+        tid = self.canvas.create_text(x, y, text=text, anchor="nw", fill=color, font=font(11, DATA))
         self.items[tid] = entry
 
     def _place(self, rect, box):
@@ -2100,13 +2310,11 @@ class TreeMapView:
 
 
 CARD_DEFAULT = {"seguro": True, "revisar": False, "vault": True}
-SAFETY_COLOR = {"seguro": GREEN, "revisar": ORANGE, "vault": CYAN}
 WRAP = 640          # ancho de la columna central de cada paso
 RULE_TXT = ("regla #1: nada se borra sin tu OK · lo que va al HDD se verifica con SHA-256 antes de borrar "
             "el original · todo queda anotado en un log")
 # pasos de cada pestaña: (cuántos puntitos se ven, último índice que es "listo")
 STEPS = {"clean": 3, "keep": 3, "auto": 2}
-AUTO_COLOR = {"limpieza": GREEN, "sesiones": CYAN}
 AUTO_EXTRA = {"limpieza": "En automático nunca vacía la papelera (es tu red de seguridad). Las caches "
                           f"usadas en los últimos {CACHE_QUIET_DAYS} días se saltean, por si VS Code o un proyecto "
                           "está abierto.",
@@ -2119,6 +2327,7 @@ class App:
 
     def __init__(self, root, dnd_files=None):
         self.root = root
+        setup_ui(root)
         self.q: queue.Queue = queue.Queue()
         self.cancel = threading.Event()
         self.worker = None
@@ -2150,6 +2359,13 @@ class App:
         self.view: dict = {}
         self.result: dict = {}      # clean / keep -> resultado de la última corrida
         self.show_opts = False
+        self.prog = None            # (actual, total) de lo que se está borrando
+        self.prog_num = tk.StringVar(value="")
+        self.flash = ""             # cómo terminó lo último: listo | aviso | error
+        self.an_error = ""          # por qué falló el último análisis y qué hacer
+        self._plan_bytes = 0
+        self._gesture = False       # el vaciado se anima una sola vez
+        self.sound_txt = tk.StringVar()
         self.auto_sel = "limpieza"
         saved = self.cfg.get("auto", {})
         self.auto_vars = {k: (tk.StringVar(value=saved.get(k, {}).get("when", AUTO_DEFAULTS[k][0])),
@@ -2161,22 +2377,24 @@ class App:
             var.trace_add("write", lambda *a: self.step["keep"] == 2 and not self._is_busy
                           and self.root.after_idle(lambda: self._render("keep")))
 
-        root.title(f"{APP_NAME} v{VERSION} · {APP_BY}")
+        root.title(APP_NAME)
         try:  # icono: junto al .py, o dentro del EXE de PyInstaller
-            base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
             if IS_WIN:
-                root.iconbitmap(default=str(base / "limpiateska.ico"))
+                root.iconbitmap(default=str(asset("limpiaguarda.ico")))
             elif not getattr(sys, "frozen", False):  # la .app de Mac ya trae su icono en el Dock
-                self._icon = tk.PhotoImage(file=str(base / "limpiateska.png"))
+                self._icon = tk.PhotoImage(file=str(asset("limpiaguarda.png")))
                 root.iconphoto(True, self._icon)
         except Exception:  # noqa: BLE001
             pass
         root.configure(bg=BG)
-        root.geometry("1040x780")
-        root.minsize(820, 640)
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()   # menos el título y la barra de tareas
+        w, h = min(px(1040), sw - px(24)), min(px(800), sh - px(84))
+        root.geometry(f"{w}x{h}")
+        root.minsize(min(px(820), w), min(px(600), h))
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._style()
         self._build()
+        self._paint_sound()
         self._refresh_disk()
         self._blink()
         self.root.after(80, self._poll)
@@ -2186,23 +2404,25 @@ class App:
         s = ttk.Style(self.root)
         s.theme_use("clam")
         s.configure("Vault.Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT,
-                    rowheight=24, font=font(9), borderwidth=0)
-        s.configure("Vault.Treeview.Heading", background=BG, foreground=CYAN, font=font(9, True),
-                    relief="flat", borderwidth=0, padding=(6, 4))
+                    rowheight=px(26), font=font(12, DATA), borderwidth=0)
+        s.configure("Vault.Treeview.Heading", background=BG, foreground=MUTED, font=font(11, DATA),
+                    relief="flat", borderwidth=0, padding=(px(6), px(4)))
         s.map("Vault.Treeview.Heading", background=[("active", PANEL)])
-        s.map("Vault.Treeview", background=[("selected", LINE_HI)], foreground=[("selected", "#ffffff")])
+        s.map("Vault.Treeview", background=[("selected", LINE_HI)], foreground=[("selected", TEXT)])
         s.layout("Vault.Treeview", [("Vault.Treeview.treearea", {"sticky": "nswe"})])
-        s.configure("Vault.Vertical.TScrollbar", background=PANEL, troughcolor=BG, bordercolor=BG,
-                    arrowcolor=MUTED, lightcolor=PANEL, darkcolor=PANEL, gripcount=0)
-        s.map("Vault.Vertical.TScrollbar", background=[("active", LINE_HI)])
-        s.configure("Vault.TCombobox", fieldbackground=PANEL, background=PANEL, foreground=TEXT,
-                    arrowcolor=GREEN, bordercolor=LINE_HI, lightcolor=PANEL, darkcolor=PANEL, padding=5)
-        s.map("Vault.TCombobox", fieldbackground=[("readonly", PANEL)], foreground=[("readonly", TEXT)],
-              selectbackground=[("readonly", PANEL)], selectforeground=[("readonly", TEXT)])
+        s.configure("Vault.Vertical.TScrollbar", background=PANEL_HI, troughcolor=BG, bordercolor=BG,
+                    arrowcolor=MUTED, lightcolor=PANEL_HI, darkcolor=PANEL_HI, gripcount=0)
+        s.map("Vault.Vertical.TScrollbar", background=[("disabled", PANEL), ("active", LINE_HI)])
+        s.configure("Vault.TCombobox", fieldbackground=INSET, background=PANEL, foreground=TEXT,
+                    arrowcolor=MUTED, arrowsize=px(14), bordercolor=LINE_HI, lightcolor=INSET, darkcolor=INSET,
+                    padding=px(5))
+        s.map("Vault.TCombobox", fieldbackground=[("readonly", INSET)], foreground=[("readonly", TEXT)],
+              selectbackground=[("readonly", INSET)], selectforeground=[("readonly", TEXT)])
         self.root.option_add("*TCombobox*Listbox.background", PANEL)
         self.root.option_add("*TCombobox*Listbox.foreground", TEXT)
         self.root.option_add("*TCombobox*Listbox.selectBackground", LINE_HI)
-        self.root.option_add("*TCombobox*Listbox.font", font(10))
+        self.root.option_add("*TCombobox*Listbox.selectForeground", TEXT)
+        self.root.option_add("*TCombobox*Listbox.font", font(13, DATA))
 
     # ── piezas chicas
     def _btn(self, parent, text, cmd, accent=False, danger=False, color=None, big=False, tip=None):
@@ -2210,10 +2430,10 @@ class App:
             bg, fg = (color or GREEN), BG
         else:
             bg, fg = PANEL, (RED if danger else TEXT)
-        b = FlatButton(parent, text=text, command=cmd, font=font(12 if big else 10, True),
-                       bg=bg, fg=fg, activebackground=TEXT, activeforeground=BG, relief="flat",
-                       bd=0, padx=28 if big else 12, pady=10 if big else 5, cursor="hand2", disabledforeground=FAINT,
-                       highlightthickness=1, highlightbackground=RED if danger else (color or LINE_HI))
+        b = FlatButton(parent, text=text, command=cmd, font=font(16 if big else 12, DATA_B),
+                       bg=bg, fg=fg, activebackground=RED if danger else TEXT, activeforeground=BG,
+                       height=48 if big else T.SIZE_CONTROL, padx=40 if big else 14, cursor="hand2",
+                       highlightbackground=RED if danger else (color or LINE_HI))
         b._colors = (bg, fg)
         b._border = RED if danger else (color or LINE_HI)
         if tip:
@@ -2226,30 +2446,37 @@ class App:
         b.configure(state="normal" if on else "disabled", bg=bg if on else PANEL, fg=fg if on else FAINT,
                     highlightbackground=getattr(b, "_border", LINE_HI) if on else LINE)
 
-    def _label(self, parent, text=None, color=MUTED, size=9, bold=False, var=None, bg=BG):
+    def _label(self, parent, text=None, color=MUTED, size=12, kind=READ, var=None, bg=BG):
         return tk.Label(parent, text=text, textvariable=var, bg=bg, fg=color,
-                        font=font(size, bold), anchor="w", justify="left")
+                        font=font(size, kind), anchor="w", justify="left")
 
     def _q(self, p, text, color=TEXT):
         """La pregunta grande de cada paso."""
-        tk.Label(p, text=text, bg=BG, fg=color, font=font(18), wraplength=WRAP, justify="center").pack(pady=(0, 8))
+        tk.Label(p, text=text, bg=BG, fg=color, font=font(26, TITLE), wraplength=px(WRAP),
+                 justify="center").pack(pady=(0, px(8)))
 
-    def _q_num(self, p, before, num, after, color=ORANGE):
+    def _q_num(self, p, before, num, after, color=TEXT):
         """Pregunta con un número grande resaltado en el medio."""
         row = tk.Frame(p, bg=BG)
-        row.pack(pady=(0, 8))
-        for txt, col, f in ((before, TEXT, font(18)), (num, color, font(26, True)), (after, TEXT, font(18))):
+        row.pack(pady=(0, px(8)))
+        for txt, col, f in ((before, TEXT, font(24, TITLE)), (num, color, font(30, DATA_B)),
+                            (after, TEXT, font(24, TITLE))):
             if txt:
-                tk.Label(row, text=txt, bg=BG, fg=col, font=f).pack(side="left", anchor="s")
+                tk.Label(row, text=txt, bg=BG, fg=col, font=f).pack(side="left")
 
-    def _sub(self, p, text, color=MUTED, var=None):
-        tk.Label(p, text=text, textvariable=var, bg=BG, fg=color, font=font(10), wraplength=WRAP,
-                 justify="center").pack(pady=(0, 14))
+    def _sub(self, p, text, color=MUTED, var=None, kind=READ, size=14):
+        tk.Label(p, text=text, textvariable=var, bg=BG, fg=color, font=font(size, kind), wraplength=px(WRAP),
+                 justify="center").pack(pady=(0, px(12)))
+
+    def _note(self, p, text, color):
+        """Aviso (ámbar) o error (rojo): siempre con forma y texto además del color."""
+        tk.Label(p, text=text if text[:1] in "⚠✕" else ("✕ " if color == RED else "⚠ ") + text, bg=BG, fg=color,
+                 font=font(13), wraplength=px(WRAP)).pack(pady=(0, px(6)))
 
     def _primary(self, p, text, cmd, color=GREEN, enabled=True, enter=True):
         """Botón principal del paso. enter=False para lo que borra o mueve: eso solo se hace con un clic."""
         b = self._btn(p, text, cmd, color=color, big=True)
-        b.pack(pady=(18, 0))
+        b.pack(pady=(px(16), 0))
         if not enabled:
             self._set_btn(b, False)
         elif enter:
@@ -2257,44 +2484,47 @@ class App:
         return b
 
     def _link(self, p, text, cmd, color=MUTED, pack=True):
-        lbl = tk.Label(p, text=text, bg=BG, fg=color, font=(MONO, 10, "underline"), cursor="hand2")
+        lbl = tk.Label(p, text=text, bg=BG, fg=color, font=font(12, DATA, underline=True), cursor="hand2")
         lbl.bind("<Button-1>", lambda e: cmd())
         lbl.bind("<Enter>", lambda e: lbl.configure(fg=TEXT))
         lbl.bind("<Leave>", lambda e: lbl.configure(fg=color))
         if pack:
-            lbl.pack(pady=(12, 0))
+            lbl.pack(pady=(px(10), 0))
         return lbl
+
+    def _log_link(self, p):
+        return self._link(p, "ver el log ›", lambda: self.nb.select(self.tab_log))
 
     def _pathbox(self, p, var, cmd, placeholder="sin elegir"):
         txt = var.get() or placeholder
-        lbl = tk.Label(p, text=fit(txt, font(11), WRAP - 40), bg=PANEL, fg=TEXT if var.get() else MUTED,
-                       font=font(11), anchor="w", padx=14, pady=9, highlightthickness=1,
+        lbl = tk.Label(p, text=fit(txt, font(13, DATA), px(WRAP - 40)), bg=INSET, fg=TEXT if var.get() else MUTED,
+                       font=font(13, DATA), anchor="w", padx=px(14), pady=px(9), highlightthickness=1,
                        highlightbackground=LINE_HI, cursor="hand2")
-        lbl.pack(fill="x", pady=(4, 0))
+        lbl.pack(fill="x", pady=(px(4), 0))
         lbl.bind("<Button-1>", lambda e: cmd())
-        lbl.bind("<Enter>", lambda e: lbl.configure(highlightbackground=GREEN))
+        lbl.bind("<Enter>", lambda e: lbl.configure(highlightbackground=TEXT))
         lbl.bind("<Leave>", lambda e: lbl.configure(highlightbackground=LINE_HI))
         return lbl
 
-    def _row(self, p, on, title, size, color, cmd, note="", extra=None):
+    def _row(self, p, on, title, size, color, cmd, note="", extra=None, note_color=None):
         """Línea de una lista con casilla: un clic la prende o la apaga."""
         tk.Frame(p, bg=LINE, height=1).pack(fill="x")
         r = tk.Frame(p, bg=BG, cursor="hand2" if cmd else "")
         r.pack(fill="x")
-        chk = tk.Label(r, text="■" if on else "□", bg=BG, fg=color if on else MUTED, font=font(12), width=2)
-        chk.pack(side="left", padx=(2, 6), pady=7)
-        t = tk.Label(r, text=title, bg=BG, fg=TEXT if on else MUTED, font=font(11), anchor="w")
+        chk = tk.Label(r, text="■" if on else "□", bg=BG, fg=GREEN if on else MUTED, font=font(14, DATA), width=2)
+        chk.pack(side="left", padx=(px(2), px(6)), pady=px(5))
+        t = tk.Label(r, text=title, bg=BG, fg=TEXT if on else MUTED, font=font(14), anchor="w")
         t.pack(side="left")
         ws = [r, chk, t]
         if note:
-            n = tk.Label(r, text=note, bg=BG, fg=FAINT if not on else MUTED, font=font(9))
-            n.pack(side="left", padx=(8, 0))
+            n = tk.Label(r, text=note, bg=BG, fg=note_color or FAINT, font=font(11, DATA))
+            n.pack(side="left", padx=(px(8), 0))
             ws.append(n)
+        s = tk.Label(r, text=size, bg=BG, fg=color if on else MUTED, font=font(13, DATA_B))
+        s.pack(side="right", padx=(0, px(4)))
+        ws.append(s)
         if extra:
             extra(r)
-        s = tk.Label(r, text=size, bg=BG, fg=color if on else MUTED, font=font(11, True))
-        s.pack(side="right", padx=(0, 4))
-        ws.append(s)
         if cmd:
             for w in ws:
                 w.bind("<Button-1>", lambda e: cmd())
@@ -2304,45 +2534,53 @@ class App:
 
     # ── armado de la ventana
     def _build(self):
-        self.headc = tk.Canvas(self.root, height=66, bg=BG, highlightthickness=0)
+        pad = px(24)
+        self.headc = tk.Canvas(self.root, height=px(T.SIZE_PLATE), bg=PANEL, highlightthickness=0)
         self.headc.pack(fill="x")
         self.headc.bind("<Configure>", lambda e: self._draw_head())
-        self.headc.tag_bind("hdd", "<Button-1>", lambda e: self._pick_dest())
-        self.headc.tag_bind("hdd", "<Enter>", lambda e: self.headc.configure(cursor="hand2"))
-        self.headc.tag_bind("hdd", "<Leave>", lambda e: self.headc.configure(cursor=""))
+        tk.Frame(self.root, bg=LINE, height=1).pack(fill="x")
+        self.bar = DiskScreen(self.root, self)
+        self.bar.pack(fill="x", padx=pad, pady=(px(12), px(4)))
 
         nav = tk.Frame(self.root, bg=BG)
-        nav.pack(fill="x", padx=24)
-        tk.Frame(self.root, bg=LINE, height=1).pack(fill="x", padx=24)
+        nav.pack(fill="x", padx=px(14))
+        tk.Frame(self.root, bg=LINE, height=1).pack(fill="x", padx=pad)
+        self.signc = tk.Canvas(self.root, height=px(T.SIZE_FOOT), bg=PANEL, highlightthickness=0)
+        self.signc.pack(side="bottom", fill="x")
+        self.signc.bind("<Configure>", lambda e: self._draw_sign())
+        tk.Frame(self.root, bg=LINE, height=1).pack(side="bottom", fill="x")
         foot = tk.Frame(self.root, bg=BG)
-        foot.pack(side="bottom", fill="x", padx=24, pady=(0, 10))
+        foot.pack(side="bottom", fill="x", padx=pad, pady=(0, px(4)))
         body = tk.Frame(self.root, bg=BG)
-        body.pack(fill="both", expand=True, padx=24)
+        body.pack(fill="both", expand=True, padx=pad)
 
         self.tab_clean, self.tab_keep, self.tab_ex, self.tab_auto, self.tab_log = (
             tk.Frame(body, bg=BG) for _ in range(5))
-        self.nb = HudTabs(nav, body, on_change=self._on_tab, size=11)
+        self.nb = HudTabs(nav, body, on_change=self._on_tab)
         for tab, txt, tip in ((self.tab_clean, "limpiar", "Analizá y borrá lo que sobra.  [Ctrl+1]"),
-                              (self.tab_keep, "guardar en hdd", "Mandá al disco externo lo que no usás.  [Ctrl+2]"),
+                              (self.tab_keep, "backup", "Mandá al disco externo lo que no usás.  [Ctrl+2]"),
                               (self.tab_ex, "explorar", "Mapa y listas completas, para mirar a fondo.  [Ctrl+3]"),
                               (self.tab_auto, "auto", "Limpieza y guardado programados.  [Ctrl+4]")):
             self.nb.add(tab, txt, tip)
         self.nb.add_hidden(self.tab_log)
-        log_link = self._link(nav, "log", lambda: self.nb.select(self.tab_log), color=FAINT, pack=False)
-        log_link.pack(side="right", pady=(6, 0))
+        log_link = self._link(nav, "log", lambda: self.nb.select(self.tab_log), pack=False)
+        log_link.pack(side="right", padx=(px(12), px(10)))
+        snd = self._link(nav, "", self._toggle_sound, pack=False)
+        snd.pack(side="right")
+        snd.configure(textvariable=self.sound_txt)
+        Tip(snd, "El tono que suena al terminar un análisis, una limpieza o un guardado.")
 
         for key, tab in (("clean", self.tab_clean), ("keep", self.tab_keep), ("auto", self.tab_auto)):
             self._stepview(tab, key)
         self._build_explore(self.tab_ex)
         self._build_log(self.tab_log)
 
-        self.bar = HudProgress(foot)
-        self.bar.configure(height=4)
-        self.bar.pack(fill="x", pady=(0, 6))
-        self.last_lbl = tk.Label(foot, textvariable=self.last_msg, bg=BG, fg=MUTED, font=font(9), anchor="w",
+        self.last_lbl = tk.Label(foot, textvariable=self.last_msg, bg=BG, fg=MUTED, font=font(11, DATA), anchor="w",
                                  cursor="hand2")
         self.last_lbl.pack(fill="x")
         self.last_lbl.bind("<Button-1>", lambda e: self.nb.select(self.tab_log))
+        for var in (self.status, self.stats_txt):
+            var.trace_add("write", lambda *a: self.bar.refresh())
 
         for i, tab in enumerate((self.tab_clean, self.tab_keep, self.tab_ex, self.tab_auto), start=1):
             self.root.bind(f"<Control-Key-{i}>", lambda e, t=tab: self.nb.select(t))
@@ -2351,8 +2589,9 @@ class App:
         self.root.bind("<Return>", self._on_enter)
         self.root.bind("<Escape>", lambda e: self._esc())
         self.root.bind("<F5>", lambda e: None if self._is_busy else (self.nb.select(self.tab_clean), self._analyze()))
+        self.root.bind("<MouseWheel>", self._on_wheel)
 
-        self._write("ok", f"{APP_NAME} online. {RULE_TXT}.")
+        self._write("ok", f"{APP_NAME} {VERSION} en línea. {RULE_TXT}.")
         last = [ln for ln in read_auto_log(40) if ln and not ln.startswith(" ")]
         if last:
             self._write("info", f"última corrida automática: {last[-1]}")
@@ -2382,45 +2621,80 @@ class App:
             if self.nb.frame() is tab and 0 < self.step[key] < STEPS[key]:
                 self._go(key, self.step[key] - 1)
 
-    # ── cabecera: logo de prompt y contadores
+    # ── placa, firma y pantalla
     def _draw_head(self):
         c = self.headc
         c.delete("all")
         w, h = c.winfo_width(), c.winfo_height()
         if w < 50:
             return
-        f = font(20, True)
-        fm = tkfont.Font(font=f)
-        x, y = 24, h / 2
-        for txt, col in ((">", ORANGE), (" limpia", GREEN), ("&", ORANGE), ("guarda", GREEN)):
-            glow_text(c, x, y, txt, col, f, anchor="w")
-            x += fm.measure(txt)
-        lh = fm.metrics("linespace")
-        self._cursor_id = c.create_rectangle(x + 5, y - lh * 0.32, x + 16, y + lh * 0.34, fill=GREEN, outline="")
-        # a la derecha: liberado y HDD
-        rx = w - 24
-        tot = self._freed_total
-        vid = c.create_text(rx, y - 9, text=human(tot) if tot else "0 B", fill=ORANGE, font=font(12, True), anchor="e")
-        c.create_text(c.bbox(vid)[0] - 10, y - 9, text="liberado", fill=MUTED, font=font(9), anchor="e")
-        d = self.dest.get()
-        if not d:
-            txt, col = "○ sin elegir", MUTED
-        elif os.path.isdir(d):
-            txt, col = "● " + fit(d, font(9), 240), CYAN
-        else:
-            txt, col = "○ no conectado", ORANGE
-        hid = c.create_text(rx, y + 11, text=txt, fill=col, font=font(9), anchor="e", tags="hdd")
-        c.create_text(c.bbox(hid)[0] - 10, y + 11, text="hdd", fill=MUTED, font=font(9), anchor="e", tags="hdd")
+        c.create_line(0, 0, w, 0, fill=LINE_HI)
+        x, y = px(24), h / 2
+        i = c.create_text(x, y, text=APP_NAME, fill=TEXT, font=font(20, TITLE), anchor="w")
+        c.create_text(c.bbox(i)[2] + px(10), y, text=JP_PRODUCT, fill=MUTED, font=font(16, JP), anchor="w")
+        rx, k = w - px(24), px(T.SIZE_LED)
+        self._led_id = c.create_rectangle(rx - k, round(y - k / 2), rx, round(y - k / 2) + k, fill=self._state()[2],
+                                          outline="")
+        c.create_text(rx - k - px(10), y, text=f"{FAMILY} · v{VERSION}", fill=MUTED, font=font(11, DATA), anchor="e")
+        self.bar.refresh()
+
+    def _draw_sign(self):
+        c = self.signc
+        c.delete("all")
+        w, h = c.winfo_width(), c.winfo_height()
+        c.create_text(px(24), h / 2, text=SIGNATURE, fill=FAINT, font=font(11, DATA), anchor="w")
+        c.create_text(w - px(24), h / 2, text=JP_BRAND, fill=FAINT, font=font(12, JP), anchor="e")
+
+    def _state(self):
+        """(japonés, español, color) del momento. El japonés sale de los tokens y nunca va solo."""
+        kind = self.busy_kind
+        if kind == "analyze":
+            return T.JP["analisis"], "analizando", AMBER
+        if kind == "delete":
+            return "", "borrando", RED
+        if kind == "vault":
+            return "", "guardando en el hdd", AMBER
+        if self.step["clean"] == 2 and self.nb.frame() is self.tab_clean:
+            return T.JP["aviso"], "aviso · confirmá antes de borrar", AMBER
+        return {"listo": (T.JP["listo"], "terminado", GREEN),
+                "aviso": (T.JP["aviso"], "aviso · quedó algo sin hacer", AMBER),
+                "error": (T.JP["error"], "error", RED)}.get(self.flash, (T.JP["espera"], "en espera", GREEN))
+
+    def _screen_text(self):
+        """El número real que muestra la pantalla."""
+        if self.busy_kind in ("analyze", "delete"):
+            return self.prog_num.get()
+        if self.busy_kind == "vault":
+            return self.stats_txt.get()
+        if not self.disk:
+            return "no encuentro ese disco: conectalo o elegí otra carpeta"
+        drive, total, used, free = self.disk
+        return f"{volume_label(drive)}  {human(used)} usados de {human(total)} · {human(free)} libres"
 
     def _blink(self):
-        cid = getattr(self, "_cursor_id", None)
-        if cid:
+        """El LED de la placa: fijo en espera, titila mientras trabaja (salvo con movimiento reducido)."""
+        led = getattr(self, "_led_id", None)
+        if led:
             try:
-                cur = self.headc.itemcget(cid, "fill")
-                self.headc.itemconfigure(cid, fill=BG if cur == GREEN else GREEN)
+                col = self._state()[2]
+                dark = self._is_busy and not REDUCE_MOTION and self.headc.itemcget(led, "fill") == col
+                self.headc.itemconfigure(led, fill=LINE_HI if dark else col)
             except tk.TclError:
                 pass
         self.root.after(530, self._blink)
+
+    # ── tono al terminar
+    def _bell(self):
+        if self.cfg.get("sound", True):
+            self.root.bell()
+
+    def _toggle_sound(self):
+        self.cfg["sound"] = not self.cfg.get("sound", True)
+        save_config(self.cfg)
+        self._paint_sound()
+
+    def _paint_sound(self):
+        self.sound_txt.set("sonido: sí" if self.cfg.get("sound", True) else "sonido: no")
 
     def _set_total(self, tot):
         self._freed_total = tot
@@ -2439,16 +2713,52 @@ class App:
     # ── asistentes por pasos
     def _stepview(self, p, key):
         top = tk.Frame(p, bg=BG)
-        top.pack(fill="x", pady=(18, 0))
-        dots = tk.Canvas(top, height=16, width=360, bg=BG, highlightthickness=0)
+        top.pack(fill="x", pady=(px(10), 0))
+        dots = tk.Canvas(top, height=px(18), width=px(360), bg=BG, highlightthickness=0)
         dots.pack(side="left")
         bottom = tk.Frame(p, bg=BG)
-        bottom.pack(side="bottom", fill="x", pady=(0, 8))
+        bottom.pack(side="bottom", fill="x", pady=(0, px(4)))
         back = self._link(bottom, "‹ volver", lambda: self._go(key, self.step[key] - 1), pack=False)
-        tk.Label(bottom, text="Enter = seguir · Esc = volver", bg=BG, fg=FAINT, font=font(8)).pack(side="right")
+        tk.Label(bottom, text="Enter = seguir · Esc = volver", bg=BG, fg=FAINT, font=font(11, DATA)).pack(side="right")
         stage = tk.Frame(p, bg=BG)
         stage.pack(fill="both", expand=True)
-        self.view[key] = dict(dots=dots, back=back, stage=stage, inner=None)
+        sb = ttk.Scrollbar(stage, style="Vault.Vertical.TScrollbar", command=lambda *a: self._scroll_stage(key, a))
+        self.view[key] = dict(dots=dots, back=back, stage=stage, inner=None, off=0, sb=sb)
+        stage.bind("<Configure>", lambda e: self._fit_stage(key))
+
+    def _fit_stage(self, key):
+        """Centra el paso. Si no entra (ventana chica o escala alta), lo deja correr con la rueda."""
+        v = self.view[key]
+        inner, stage = v["inner"], v["stage"]
+        if inner is None or not inner.winfo_exists() or not v["sb"].winfo_exists():
+            return
+        h, rh, w = stage.winfo_height(), inner.winfo_reqheight(), stage.winfo_width()
+        if h < 20:
+            return
+        if rh <= h:
+            v["off"], y = 0, max(0, min(h - rh, round(h * .46 - rh / 2)))
+            v["sb"].place_forget()
+        else:
+            v["off"] = max(0, min(v["off"], rh - h))
+            y = -v["off"]
+            v["sb"].place(relx=1, rely=0, relheight=1, anchor="ne")
+            v["sb"].set(v["off"] / rh, (v["off"] + h) / rh)
+            v["sb"].lift()
+        inner.place(relx=0.5, x=0, y=y, rely=0, anchor="n", width=min(px(WRAP), w - px(40)))
+
+    def _scroll_stage(self, key, a):
+        v = self.view[key]
+        rh = v["inner"].winfo_reqheight()
+        if a[0] == "moveto":
+            v["off"] = round(float(a[1]) * rh)
+        else:
+            v["off"] += int(a[1]) * px(40) * (4 if a[2] == "pages" else 1)
+        self._fit_stage(key)
+
+    def _on_wheel(self, e):
+        for key, tab in (("clean", self.tab_clean), ("keep", self.tab_keep), ("auto", self.tab_auto)):
+            if self.nb.frame() is tab and str(e.widget).startswith(str(self.view[key]["stage"])):
+                self._scroll_stage(key, ("scroll", -1 if e.delta > 0 else 1, "units"))
 
     def _go(self, key, step):
         self.step[key] = max(0, step)
@@ -2460,8 +2770,10 @@ class App:
         v = self.view[key]
         if v["inner"] is not None:
             v["inner"].destroy()
+        if v.get("at") != self.step[key]:
+            v["at"], v["off"] = self.step[key], 0
         inner = tk.Frame(v["stage"], bg=BG)
-        inner.place(relx=0.5, rely=0.44, anchor="center", width=WRAP)
+        inner.place(relx=0.5, rely=0, anchor="n", width=px(WRAP))
         v["inner"] = inner
         tab = {"clean": self.tab_clean, "keep": self.tab_keep, "auto": self.tab_auto}[key]
         visible = self.nb.frame() is tab
@@ -2471,22 +2783,21 @@ class App:
         getattr(self, f"_r_{key}")(inner, step)
         if not visible:
             self._enter = prev
+        inner.bind("<Configure>", lambda e: self._fit_stage(key))
         # puntitos de avance
         n = STEPS[key]
         c = v["dots"]
         c.delete("all")
-        if step < n:
-            for i in range(n):
-                col = GREEN if i == step else (mix(GREEN, BG, 0.55) if i < step else LINE_HI)
-                c.create_rectangle(i * 34, 7, i * 34 + 26, 10, fill=col, outline="")
-            c.create_text(n * 34 + 6, 8, text=f"paso {step + 1} de {n}", fill=MUTED, font=font(9), anchor="w")
-        else:
-            for i in range(n):
-                c.create_rectangle(i * 34, 7, i * 34 + 26, 10, fill=GREEN, outline="")
+        for i in range(n):
+            col = GREEN if i == step else (MUTED if i < step or step >= n else LINE_HI)
+            c.create_rectangle(px(i * 34), px(8), px(i * 34) + px(26), px(11), fill=col, outline="")
+        c.create_text(px(n * 34 + 6), px(9), text=f"paso {step + 1} de {n}" if step < n else ("en curso" if self._is_busy else "listo"), fill=MUTED,
+                      font=font(11, DATA), anchor="w")
         if 0 < step < n and not self._is_busy:
             v["back"].pack(side="left")
         else:
             v["back"].pack_forget()
+        self._draw_head()
 
     def _rerender(self):
         for key in self.view:
@@ -2505,12 +2816,10 @@ class App:
 
     def _r_clean(self, f, step):
         if self.busy_kind == "analyze":
-            self._q(f, "Analizando…")
-            self._sub(f, "", var=self.status)
-            bar = HudProgress(f)
-            bar.pack(fill="x", padx=60, pady=(6, 0))
-            bar.configure(mode="indeterminate")
-            bar.start(12)
+            self._q(f, "Analizando")
+            self._big_num(f)
+            self._sub(f, "Solo miro: no toco nada.")
+            self._sub(f, "", var=self.status, kind=DATA, size=11)
             self._link(f, "cancelar", self._cancel)
             return
         if step == 0:
@@ -2523,61 +2832,86 @@ class App:
                     box.dnd_bind("<<Drop>>", self._on_root_drop)
                 except Exception:  # noqa: BLE001
                     pass
+            if self.an_error:
+                tk.Frame(f, bg=BG, height=px(12)).pack()
+                self._note(f, self.an_error, RED)
+                self._log_link(f)
+            elif not os.path.isdir(self.an_root.get()):
+                tk.Frame(f, bg=BG, height=px(12)).pack()
+                self._note(f, "Esa carpeta no está. Conectá el disco o elegí otra.", RED)
             self._primary(f, "analizar", self._analyze)
             links = tk.Frame(f, bg=BG)
             links.pack()
-            self._link(links, "cambiar carpeta", self._pick_an_root, pack=False).pack(side="left", padx=10, pady=(12, 0))
+            self._link(links, "cambiar carpeta", self._pick_an_root, pack=False).pack(
+                side="left", padx=px(10), pady=(px(12), 0))
             if self.report and _norm(self.report.root) == _norm(self.an_root.get()):
                 self._link(links, "ver el último análisis ›", lambda: self._go("clean", 1), pack=False).pack(
-                    side="left", padx=10, pady=(12, 0))
+                    side="left", padx=px(10), pady=(px(12), 0))
         elif step == 1:
             recs = self._clean_recs()
             if not recs:
-                self._q(f, "✔ No hay nada para limpiar", GREEN)
-                self._sub(f, "Todo en orden en " + self.an_root.get())
+                self._q(f, "✔ No hay nada para limpiar")
+                self._sub(f, "Tan ordenado que da sospecha.")
+                self._sub(f, self.an_root.get(), kind=DATA, size=12)
                 self._link(f, "volver a analizar", self._analyze)
                 return
             total = self._totals()[0]
-            self._q_num(f, "Encontré ", human(total), " para borrar" if total else "", ORANGE if total else MUTED)
+            self._q_num(f, "Encontré ", human(total), " para borrar" if total else "", TEXT if total else MUTED)
             self._sub(f, "Ya viene elegido lo seguro. Tocá una línea para sacarla o sumarla.")
             box = tk.Frame(f, bg=BG)
             box.pack(fill="x")
             for rec in sorted(recs, key=lambda r: r.safety != "seguro"):
                 items, skipped = self._card_items(rec)
-                note = "revisar" if rec.safety == "revisar" else (f"{skipped} en uso" if skipped else "")
+                note = "⚠ revisar" if rec.safety == "revisar" else (f"{skipped} en uso" if skipped else "")
                 self._row(box, self._card_on(rec), rec.title, human(sum(i.size for i in items)),
-                          SAFETY_COLOR[rec.safety], lambda k=rec.key: self._toggle_card(k), note,
+                          TEXT, lambda k=rec.key: self._toggle_card(k), note,
                           extra=lambda r, k=rec.key: self._link(r, "ver", lambda: self._show_detail(k),
-                                                                color=FAINT, pack=False).pack(side="right", padx=8))
+                                                                color=FAINT, pack=False).pack(side="right", padx=px(8)),
+                          note_color=AMBER if rec.safety == "revisar" else None)
             tk.Frame(box, bg=LINE, height=1).pack(fill="x")
             self._primary(f, "siguiente", lambda: self._go("clean", 2), enabled=bool(total))
             self._link(f, "volver a analizar", self._analyze)
         elif step == 2:
             paths = self._clean_plan()
             size = self._totals()[0]
+            self._plan_bytes = size     # lo usa el gesto del final
             self._q(f, f"¿Borro {human(size)} para siempre?")
             self._sub(f, "No pasa por la papelera, así el espacio se libera de verdad. Queda anotado en un log.")
             on = [r.title for r in self._clean_recs() if self._card_on(r)]
             self._sub(f, " · ".join(on), color=FAINT)
             for w in self._delete_warnings(paths):
-                tk.Label(f, text=w, bg=BG, fg=ORANGE, font=font(10), wraplength=WRAP).pack(pady=(0, 4))
+                self._note(f, w, AMBER)
             self._primary(f, "sí, limpiar", lambda: self._delete_flow(paths, confirm=False, origin="clean"),
-                          color=GREEN, enter=False)
+                          color=RED, enter=False)
         else:
             if self.busy_kind == "delete":
-                self._q(f, "Limpiando…")
-                self._sub(f, "", var=self.status)
+                self._q(f, "Limpiando")
+                self._big_num(f)
+                self._sub(f, "", var=self.status, kind=DATA, size=11)
+                self._sub(f, "Esc frena. Lo que ya se borró no vuelve.", color=FAINT)
                 return
             res = self.result.get("clean") or {}
-            self._q_num(f, "✔ Liberaste ", human(res.get("freed", 0)), "", GREEN)
+            freed = res.get("freed", 0)
+            self._q(f, "✔ Liberaste")
+            plan = max(self._plan_bytes, freed)
+            DrainBar(f, freed, left=1 - freed / plan if plan and res.get("errors") else 0.0,
+                     animate=self._gesture).pack(fill="x", pady=(0, px(12)))
+            if not self._is_busy and self.nb.frame() is self.tab_clean:
+                self._gesture = False
             if self.disk:
-                self._sub(f, f"Libre en {volume_label(self.disk[0])}: {human(self.disk[3])}")
+                self._sub(f, f"libre en {volume_label(self.disk[0])}  {human(self.disk[3])}", kind=DATA, size=13)
             if res.get("errors"):
-                self._sub(f, f"{res['errors']} cosas no se pudieron borrar (en uso o sin permiso). Mirá el log.",
-                          color=ORANGE)
+                n = res["errors"]
+                self._note(f, f"{n} elemento{'s' if n != 1 else ''} sin borrar: en uso o sin permiso. "
+                              "Cerrá el programa que lo usa y volvé a analizar.", AMBER)
+                self._log_link(f)
             self._link(f, "empezar de nuevo", lambda: self._go("clean", 0))
 
-    # ── GUARDAR EN EL HDD
+    def _big_num(self, p):
+        """El número grande mientras algo corre."""
+        tk.Label(p, textvariable=self.prog_num, bg=BG, fg=TEXT, font=font(34, DATA_B)).pack(pady=(0, px(8)))
+
+    # ── BACKUP (guardar en el HDD)
     def _keep_sugg(self):
         return [r for r in (self.report.recs if self.report else []) if r.action == "vault"]
 
@@ -2597,12 +2931,13 @@ class App:
                       + "). Lo recuerdo para la próxima.")
             self._pathbox(f, self.dest, self._pick_dest)
             if dest and os.path.isdir(dest):
-                self._primary(f, "usar este", lambda: self._go("keep", 1), color=CYAN)
+                self._primary(f, "usar este", lambda: self._go("keep", 1))
                 self._link(f, "elegir otro", self._pick_dest)
             else:
                 if dest:
-                    self._sub(f, "No está conectado.", color=ORANGE)
-                self._primary(f, "elegir disco", lambda: self._pick_dest(then=1), color=CYAN)
+                    tk.Frame(f, bg=BG, height=px(12)).pack()
+                    self._note(f, "No está conectado. Enchufalo y volvé a esta pestaña, o elegí otro.", AMBER)
+                self._primary(f, "elegir disco", lambda: self._pick_dest(then=1))
         elif step == 1:
             self._q(f, "¿Qué mando al HDD?")
             sugg = self._keep_sugg()
@@ -2611,12 +2946,12 @@ class App:
             box = tk.Frame(f, bg=BG)
             box.pack(fill="x")
             for rec in sugg:
-                self._row(box, self._card_on(rec), rec.title, human(rec.size), CYAN,
+                self._row(box, self._card_on(rec), rec.title, human(rec.size), OWN,
                           lambda k=rec.key: self._toggle_card(k))
             for s in self.sources:
-                self._row(box, True, fit(s, font(11), WRAP - 120), "a mano", CYAN, None,
+                self._row(box, True, fit(s, font(14), px(WRAP - 170)), "a mano", OWN, None,
                           extra=lambda r, s=s: self._link(r, "quitar", lambda: self._remove_source(s), color=FAINT,
-                                                          pack=False).pack(side="right", padx=8))
+                                                          pack=False).pack(side="right", padx=px(8)))
             if sugg or self.sources:
                 tk.Frame(box, bg=LINE, height=1).pack(fill="x")
             if self.dnd_files:
@@ -2628,22 +2963,23 @@ class App:
                         pass
             links = tk.Frame(f, bg=BG)
             links.pack()
-            self._link(links, "+ carpeta", self._add_dir, color=CYAN, pack=False).pack(side="left", padx=10, pady=(10, 0))
-            self._link(links, "+ archivos", self._add_files, color=CYAN, pack=False).pack(side="left", padx=10, pady=(10, 0))
+            for txt, cmd in (("+ carpeta", self._add_dir), ("+ archivos", self._add_files)):
+                self._link(links, txt, cmd, color=OWN, pack=False).pack(side="left", padx=px(10), pady=(px(10), 0))
             if not self.report:
                 self._link(links, "analizar para recibir sugerencias ›",
-                           lambda: self.nb.select(self.tab_clean), pack=False).pack(side="left", padx=10, pady=(10, 0))
+                           lambda: self.nb.select(self.tab_clean), pack=False).pack(
+                    side="left", padx=px(10), pady=(px(10), 0))
             s_items, manual = self._keep_plan()
-            self._primary(f, "siguiente", lambda: self._go("keep", 2), color=CYAN, enabled=bool(s_items or manual))
+            self._primary(f, "siguiente", lambda: self._go("keep", 2), enabled=bool(s_items or manual))
         elif step == 2:
             s_items, manual = self._keep_plan()
             size = sum(i.size for i in s_items)
             move = self.mode.get() == MODE_MOVE
             verb = "Muevo" if move else "Copio"
             if s_items and manual:
-                self._q_num(f, f"¿{verb} ", human(size), " + lo elegido a mano al HDD?", CYAN)
+                self._q_num(f, f"¿{verb} ", human(size), " + lo elegido a mano al HDD?", OWN)
             elif s_items:
-                self._q_num(f, f"¿{verb} ", human(size), " al HDD?", CYAN)
+                self._q_num(f, f"¿{verb} ", human(size), " al HDD?", OWN)
             else:
                 self._q(f, f"¿{verb} {len(manual)} elemento{'s' if len(manual) != 1 else ''} al HDD?")
             self._sub(f, "Copio, verifico con SHA-256 y recién ahí borro el original." if move
@@ -2651,46 +2987,54 @@ class App:
             sources = [i.path for i in s_items] + manual
             errors, warnings = preflight(sources, dest, self.mode.get())
             for e in errors:
-                tk.Label(f, text=e, bg=BG, fg=RED, font=font(10), wraplength=WRAP).pack(pady=(0, 4))
+                self._note(f, e, RED)
             for w in warnings:
-                tk.Label(f, text=w, bg=BG, fg=ORANGE, font=font(9), wraplength=WRAP).pack(pady=(0, 4))
+                self._note(f, w, AMBER)
             days = self._age_days()
             if days and not s_items:
                 self._sub(f, f"Solo archivos sin modificar hace más de {days} días.", color=FAINT)
             self._primary(f, "mover y verificar" if move else "copiar y verificar",
-                          lambda: self._do_keep(s_items, manual), color=CYAN, enabled=not errors, enter=False)
+                          lambda: self._do_keep(s_items, manual), enabled=not errors, enter=False)
             self._link(f, "opciones ▴" if self.show_opts else "opciones ▾", self._toggle_opts)
             if self.show_opts:
                 o = tk.Frame(f, bg=BG)
-                o.pack(pady=(12, 0))
+                o.pack(pady=(px(12), 0))
                 HudChoice(o, self.mode, [(MODE_MOVE, "mover · libera espacio"),
-                                         (MODE_BACKUP, "solo copiar")], color=CYAN).pack(pady=(0, 8))
+                                         (MODE_BACKUP, "solo copiar")]).pack(pady=(0, px(8)))
                 if not s_items:  # lo sugerido ya viene filtrado y los proyectos viajan enteros
-                    HudChoice(o, self.age, [(a, a) for a, _ in AGE_OPTIONS], color=CYAN).pack(pady=(0, 8))
-                HudCheck(o, "guardar con la ruta completa", self.full_path, color=CYAN).pack()
+                    HudChoice(o, self.age, [(a, a) for a, _ in AGE_OPTIONS]).pack(pady=(0, px(8)))
+                HudCheck(o, "guardar con la ruta completa", self.full_path).pack()
         else:
             if self.busy_kind == "vault":
-                self._q(f, "Guardando en el HDD…")
-                self._sub(f, "", var=self.stats_txt, color=TEXT)
-                self._sub(f, "", var=self.status)
+                self._q(f, "Guardando en el HDD")
+                self._big_num(f)
+                self._sub(f, "", var=self.stats_txt, color=TEXT, kind=DATA, size=13)
+                self._sub(f, "", var=self.status, kind=DATA, size=11)
                 self._link(f, "cancelar", self._cancel)
                 return
             st = self.result.get("keep") or {}
             if st.get("aborted"):
-                self._q(f, "No entra en el HDD", ORANGE)
-                self._sub(f, "No copié nada. Mirá el log para ver cuánto falta.")
+                self._q(f, "No entra en el HDD")
+                self._note(f, "No copié nada. Liberá lugar en el HDD, elegí otro o mandá menos cosas.", RED)
+                self._link(f, "elegir otro disco", lambda: self._go("keep", 0))
+                self._log_link(f)
             else:
                 n = st.get("copied", 0) + st.get("already", 0)
-                self._q_num(f, "✔ ", f"{n} archivo{'s' if n != 1 else ''}", " a salvo en el HDD", GREEN)
+                if n:
+                    self._q_num(f, "✔ ", f"{n} archivo{'s' if n != 1 else ''}", " a salvo en el HDD", OWN)
+                else:
+                    self._q(f, "No se guardó nada")
                 if st.get("freed"):
                     self._sub(f, f"Liberaste {human(st['freed'])} en la PC.")
                 bad = st.get("errors", 0) + st.get("skipped", 0)
                 if bad or st.get("cancelled"):
-                    self._sub(f, ("Cancelado. " if st.get("cancelled") else "") +
-                              (f"{bad} quedaron en la PC (errores o salteados). Mirá el log." if bad else ""),
-                              color=ORANGE)
+                    self._note(f, ("Cancelado. " if st.get("cancelled") else "") +
+                               (f"{bad} quedaron en la PC (errores o salteados). Cerrá lo que los esté usando y volvé "
+                                "a intentar." if bad else "Lo verificado quedó en el HDD; el resto no se tocó."), AMBER)
+                    self._log_link(f)
                 if st.get("log_path"):
-                    self._sub(f, f"Recibo: {st['log_path']}", color=FAINT)
+                    tk.Frame(f, bg=BG, height=px(8)).pack()
+                    self._sub(f, f"Recibo: {st['log_path']}", color=FAINT, kind=DATA, size=11)
             self._link(f, "empezar de nuevo", lambda: self._go("keep", 0))
 
     def _toggle_opts(self):
@@ -2712,22 +3056,22 @@ class App:
     # ── EXPLORAR
     def _build_explore(self, p):
         top = tk.Frame(p, bg=BG)
-        top.pack(fill="x", pady=(18, 10))
+        top.pack(fill="x", pady=(px(12), px(8)))
         HudChoice(top, self.ex_view, [("mapa", "mapa"), ("rec", "recomendado"), ("files", "archivos pesados"),
                                       ("dirs", "carpetas")]).pack(side="left")
-        self.ex_summary = tk.Label(top, text="", bg=BG, fg=MUTED, font=font(9), anchor="e")
+        self.ex_summary = tk.Label(top, text="", bg=BG, fg=MUTED, font=font(11, DATA), anchor="e")
         self.ex_summary.pack(side="right")
         arow = tk.Frame(p, bg=BG)
-        arow.pack(side="bottom", fill="x", pady=(8, 8))
-        self.b_send = self._btn(arow, "guardar en hdd", lambda: self._send_paths(self._ex_paths()),
-                                tip="Suma la selección a GUARDAR EN HDD.")
+        arow.pack(side="bottom", fill="x", pady=(px(8), px(8)))
+        self.b_send = self._btn(arow, "sumar a backup", lambda: self._send_paths(self._ex_paths()),
+                                tip="Suma la selección a BACKUP.")
         self.b_send.pack(side="left")
         self.b_del = self._btn(arow, "borrar", lambda: self._delete_flow(self._ex_paths()), danger=True,
                                tip="Borra para siempre lo seleccionado. Pide confirmación y deja log.")
-        self.b_del.pack(side="left", padx=8)
+        self.b_del.pack(side="left", padx=px(8))
         self._btn(arow, "abrir ubicación", lambda: self._open_paths(self._ex_paths())).pack(side="left")
-        self.ex_hint = tk.Label(p, text="", bg=BG, fg=MUTED, font=font(9), anchor="w", justify="left")
-        self.ex_hint.pack(side="bottom", fill="x", pady=(6, 0))
+        self.ex_hint = tk.Label(p, text="", bg=BG, fg=MUTED, font=font(11, DATA), anchor="w", justify="left")
+        self.ex_hint.pack(side="bottom", fill="x", pady=(px(6), 0))
         body = tk.Frame(p, bg=BG)
         body.pack(fill="both", expand=True)
         self.ex_frames = {k: tk.Frame(body, bg=BG) for k in ("mapa", "rec", "files", "dirs")}
@@ -2740,6 +3084,7 @@ class App:
         self.t_dirs = self._tree(self.ex_frames["dirs"], [("size", "tamaño", 110, "e"), ("pct", "%", 60, "e")],
                                  "tree headings", "carpeta")
         self.trees = {"rec": self.t_rec, "files": self.t_files, "dirs": self.t_dirs}
+        self.ex_empty = tk.Label(body, bg=PANEL, fg=MUTED, font=font(14), justify="center")
         self.ex_view.trace_add("write", lambda *a: self._show_ex())
         self.map_hint.trace_add("write", lambda *a: self.ex_view.get() == "mapa"
                                 and self.ex_hint.configure(text=self.map_hint.get()))
@@ -2760,6 +3105,14 @@ class App:
             self.ex_hint.configure(text=self.map_hint.get())
         else:
             self.ex_hint.configure(text="seleccioná algo (Ctrl o Shift para varias) · doble clic abre la ubicación")
+        if v != "mapa" and not (self.report and {"rec": self.report.recs, "files": self.report.top_files,
+                                                 "dirs": self.report.top_dirs}[v]):
+            self.ex_empty.configure(text="Nada por acá. Buena señal." if self.report else
+                                    "Todavía no espié nada.\nAnalizá una carpeta en LIMPIAR y vuelvo con la lista.")
+            self.ex_empty.place(relx=.5, rely=.5, anchor="center")
+            self.ex_empty.lift()
+        else:
+            self.ex_empty.place_forget()
 
     def _ex_paths(self):
         if self.ex_view.get() == "mapa":
@@ -2781,15 +3134,15 @@ class App:
         t = ttk.Treeview(fr, columns=[c[0] for c in cols], show=show, style="Vault.Treeview", selectmode="extended")
         if "tree" in show:
             t.heading("#0", text=tree_head or "", anchor="w")
-            t.column("#0", width=560, stretch=True)
+            t.column("#0", width=px(560), stretch=True)
         for cid, head, w, anchor in cols:
             t.heading(cid, text=head, anchor=anchor)
-            t.column(cid, width=w, anchor=anchor, stretch=(cid == "path"))
+            t.column(cid, width=px(w), anchor=anchor, stretch=(cid == "path"))
         sb = ttk.Scrollbar(fr, orient="vertical", command=t.yview, style="Vault.Vertical.TScrollbar")
         t.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
         t.pack(side="left", fill="both", expand=True)
-        sb.pack(side="left", fill="y")
-        for tag, color in (("seguro", GREEN), ("revisar", ORANGE), ("vault", CYAN), ("muted", MUTED), ("item", TEXT)):
+        for tag, color in (("seguro", TEXT), ("revisar", AMBER), ("vault", OWN), ("muted", FAINT), ("item", TEXT)):
             t.tag_configure(tag, foreground=color)
         t.bind("<<TreeviewSelect>>", self._on_select)
         t.bind("<Double-1>", lambda e, t=t: self._open_paths(self._selected_paths(t)))
@@ -2811,45 +3164,48 @@ class App:
                 on = task_exists(key)
                 note = (f"● {info['when']} a las {info['hour']}" if on and info else
                         "● programado" if on else "○ no programado")
-                self._row(box, on, pr["title"].lower(), note, AUTO_COLOR[key],
+                self._row(box, on, pr["title"], note, TEXT,
                           lambda k=key: (setattr(self, "auto_sel", k), self._go("auto", 1)))
             tk.Frame(box, bg=LINE, height=1).pack(fill="x")
             self._link(f, "últimas corridas ›", lambda: self._go("auto", 3))
         elif step == 1:
             key = self.auto_sel
-            pr, color = PRESETS[key], AUTO_COLOR[key]
-            self._q(f, f"{pr['title'].lower()}: ¿cuándo?")
+            pr = PRESETS[key]
+            self._q(f, f"{pr['title']}: ¿cuándo?")
             row = tk.Frame(f, bg=BG)
-            row.pack(pady=(4, 14))
+            row.pack(pady=(px(4), px(14)))
             when, hour = self.auto_vars[key]
             ttk.Combobox(row, textvariable=when, values=[w for w, _ in WHEN_OPTIONS], state="readonly",
-                         width=20, style="Vault.TCombobox", font=font(11)).pack(side="left")
-            tk.Label(row, text="a las", bg=BG, fg=TEXT, font=font(11)).pack(side="left", padx=8)
+                         width=22, style="Vault.TCombobox", font=font(13, DATA)).pack(side="left")
+            tk.Label(row, text="a las", bg=BG, fg=TEXT, font=font(14)).pack(side="left", padx=px(8))
             ttk.Combobox(row, textvariable=hour, values=HOURS, state="readonly", width=6,
-                         style="Vault.TCombobox", font=font(11)).pack(side="left")
+                         style="Vault.TCombobox", font=font(13, DATA)).pack(side="left")
             self._sub(f, f"Analiza {self.an_root.get()}" + (f" → {self.dest.get() or 'HDD sin elegir'}"
-                                                             if pr["action"] == "vault" else ""), color=TEXT)
+                                                             if pr["action"] == "vault" else ""), color=TEXT,
+                      kind=DATA, size=13)
             self._sub(f, pr["desc"].replace("[SEGURO]", "seguro") + " " + AUTO_EXTRA[key])
-            self._primary(f, "programar", lambda: self._schedule(key), color=color)
+            self._primary(f, "programar", lambda: self._schedule(key))
             if task_exists(key):
                 links = tk.Frame(f, bg=BG)
                 links.pack()
-                self._link(links, "quitar", lambda: self._unschedule(key), pack=False).pack(side="left", padx=10, pady=(12, 0))
+                self._link(links, "quitar", lambda: self._unschedule(key), pack=False).pack(
+                    side="left", padx=px(10), pady=(px(12), 0))
                 self._link(links, "probar ahora", lambda: self._run_task_now(key), pack=False).pack(
-                    side="left", padx=10, pady=(12, 0))
+                    side="left", padx=px(10), pady=(px(12), 0))
         elif step == 2:
             key = self.auto_sel
             info = saved.get(key, {})
-            self._q(f, "✔ Programado", GREEN)
-            self._sub(f, f"{PRESETS[key]['title']} · {info.get('when', '')} a las {info.get('hour', '')}", color=TEXT)
+            self._q(f, "✔ Programado")
+            self._sub(f, f"{PRESETS[key]['title']} · {info.get('when', '')} a las {info.get('hour', '')}", color=TEXT,
+                      kind=DATA, size=13)
             self._sub(f, AUTO_EXTRA[key])
             self._link(f, "listo", lambda: self._go("auto", 0))
         else:
             self._q(f, "Últimas corridas")
-            txt = tk.Text(f, height=12, bg=PANEL, fg=TEXT, font=font(9), relief="flat", wrap="word",
-                          highlightthickness=1, highlightbackground=LINE, padx=10, pady=8)
+            txt = tk.Text(f, height=12, bg=INSET, fg=TEXT, font=font(12, DATA), relief="flat", wrap="word",
+                          highlightthickness=1, highlightbackground=LINE, padx=px(10), pady=px(8))
             txt.pack(fill="x")
-            txt.insert("end", "\n".join(read_auto_log()) or "todavía no corrió ninguna tarea programada.")
+            txt.insert("end", "\n".join(read_auto_log()) or "Todavía no corrió ninguna tarea. Duermen la siesta.")
             txt.see("end")
             txt.configure(state="disabled")
             self._link(f, "‹ volver", lambda: self._go("auto", 0))
@@ -2862,7 +3218,7 @@ class App:
             return messagebox.showerror(APP_NAME, f"La carpeta a analizar no existe:\n{root}")
         if pr["action"] == "vault":
             if not dest:
-                return messagebox.showerror(APP_NAME, "Elegí primero el HDD (en GUARDAR EN HDD, o arriba a la derecha).")
+                return messagebox.showerror(APP_NAME, "Elegí primero el HDD (en BACKUP, o arriba a la derecha).")
             if is_inside(dest, root) or is_inside(root, dest):
                 return messagebox.showerror(APP_NAME, "El destino en el HDD no puede estar adentro de la carpeta "
                                                       "analizada (ni al revés).")
@@ -2901,21 +3257,21 @@ class App:
     # ── LOG
     def _build_log(self, p):
         top = tk.Frame(p, bg=BG)
-        top.pack(fill="x", pady=(18, 10))
-        tk.Label(top, text="log de esta sesión", bg=BG, fg=TEXT, font=font(13)).pack(side="left")
-        self._link(top, "logs del hdd", self._open_logs, pack=False).pack(side="right", padx=(12, 0))
+        top.pack(fill="x", pady=(px(12), px(8)))
+        tk.Label(top, text="Log de esta sesión", bg=BG, fg=TEXT, font=font(18, TITLE)).pack(side="left")
+        self._link(top, "logs del hdd", self._open_logs, pack=False).pack(side="right", padx=(px(12), 0))
         self._link(top, "logs de borrado", lambda: open_folder(str(DELETE_LOG_DIR)) if DELETE_LOG_DIR.is_dir()
                    else messagebox.showinfo(APP_NAME, "Todavía no hay logs."), pack=False).pack(side="right")
         fr = tk.Frame(p, bg=BG)
-        fr.pack(fill="both", expand=True, pady=(0, 8))
-        self.log = tk.Text(fr, bg=PANEL, fg=TEXT, font=font(9), relief="flat", wrap="word",
+        fr.pack(fill="both", expand=True, pady=(0, px(8)))
+        self.log = tk.Text(fr, bg=INSET, fg=TEXT, font=font(12, DATA), relief="flat", wrap="word",
                            highlightthickness=1, highlightbackground=LINE, insertbackground=GREEN,
-                           padx=12, pady=10, state="disabled", spacing1=2)
+                           padx=px(12), pady=px(10), state="disabled", spacing1=2)
         sb = ttk.Scrollbar(fr, command=self.log.yview, style="Vault.Vertical.TScrollbar")
         self.log.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
         self.log.pack(side="left", fill="both", expand=True)
-        sb.pack(side="left", fill="y")
-        for tag, color in (("info", MUTED), ("ok", GREEN), ("warn", ORANGE), ("err", RED), ("time", FAINT)):
+        for tag, color in (("info", MUTED), ("ok", TEXT), ("warn", AMBER), ("err", RED), ("time", FAINT)):
             self.log.tag_configure(tag, foreground=color)
 
     # ── tarjetas (categorías del análisis)
@@ -3036,6 +3392,9 @@ class App:
     # ── estado
     def _busy(self, on):
         self._is_busy = on
+        if on:
+            self.prog, self.flash, self.an_error = None, "", ""
+            self.prog_num.set({"analyze": "0 archivos", "vault": "0 %"}.get(self.busy_kind, "…"))
         for b in (self.b_send, self.b_del):
             self._set_btn(b, not on)
         self._rerender()
@@ -3088,7 +3447,8 @@ class App:
             return
         root = self.an_root.get()
         if not os.path.isdir(root):
-            return messagebox.showerror(APP_NAME, f"No existe: {root}")
+            return messagebox.showerror(APP_NAME, f"No encuentro esta carpeta:\n{root}\n\n"
+                                                  "Conectá el disco donde está o elegí otra.")
         self.cfg["an_root"] = root
         save_config(self.cfg)
         self.bar.configure(mode="indeterminate")
@@ -3223,7 +3583,7 @@ class App:
         self.full_path.set(True)
         if self._age_days():  # con filtro, un proyecto podría quedar mitad acá y mitad en el HDD
             self.age.set(AGE_OPTIONS[0][0])
-        self._write("ok", f"{len(paths)} elemento(s) sumados a GUARDAR EN HDD.")
+        self._write("ok", f"{len(paths)} elemento(s) sumados a BACKUP.")
         self.nb.select(self.tab_keep)
         self._go("keep", 1 if self.dest.get() and os.path.isdir(self.dest.get()) else 0)
 
@@ -3313,12 +3673,21 @@ class App:
         self.log.configure(state="disabled")
         short = msg if len(msg) < 140 else msg[:137] + "…"
         self.last_msg.set(f"› {short}")
-        self.last_lbl.configure(fg={"info": MUTED, "ok": GREEN, "warn": ORANGE, "err": RED}.get(level, MUTED))
+        self.last_lbl.configure(fg={"info": MUTED, "ok": MUTED, "warn": AMBER, "err": RED}.get(level, MUTED))
 
     def _on_log(self, level, msg):
         self._write(level, msg)
 
     def _on_current(self, text):
+        if self.busy_kind == "analyze":
+            m = re.search(r"([\d.]+ archivos)", text)
+            if m:
+                self.prog_num.set(m.group(1))
+        elif self.busy_kind == "delete":
+            m = re.search(r"\[(\d+)/(\d+)\]", text)
+            if m:
+                self.prog = int(m.group(1)), int(m.group(2))
+                self.prog_num.set(f"{self.prog[0]} de {self.prog[1]}")
         self.status.set(text)
 
     def _stop_bar(self, full=True):
@@ -3329,6 +3698,7 @@ class App:
     def _on_progress(self, st, elapsed):
         total = st["total_bytes"] or 1
         self.bar["value"] = min(1000, st["done_bytes"] * 1000 / total)
+        self.prog_num.set(f"{min(100, int(st['done_bytes'] * 100 / total))} %")
         speed = st["done_bytes"] / elapsed if elapsed > 0 else 0
         eta = (st["total_bytes"] - st["done_bytes"]) / speed if speed > 0 else 0
         self.stats_txt.set(f"{human(st['done_bytes'])} / {human(st['total_bytes'])} · {human(speed)}/s · "
@@ -3361,17 +3731,19 @@ class App:
 
     def _on_done(self, st):
         if st.get("aborted"):
-            self.status.set("abortado: no hay lugar en el destino")
+            self.flash = "error"
+            self.status.set("no entra en el destino: no copié nada")
         else:
             if not st["cancelled"]:
                 self.bar["value"] = 1000
             lvl = "err" if st["errors"] else ("warn" if st["cancelled"] or st["skipped"] else "ok")
+            self.flash = "listo" if lvl == "ok" else "aviso"
             self._write(lvl, f"✔ fin · copiados {st['copied']} · ya estaban {st['already']} · borrados {st['deleted']} · "
                              f"LIBERADO {human(st['freed'])} · salteados {st['skipped']} · errores {st['errors']}")
             if st.get("log_path"):
                 self._write("info", f"log: {st['log_path']}")
             self.status.set("listo." if not st["cancelled"] else "cancelado.")
-            self.root.bell()
+            self._bell()
         if self._saved_sources is not None:  # lo elegido a mano que no se movió queda en la lista
             gone = set(self.sources) - set(self._saved_sources)
             self.sources = [s for s in self._saved_sources if os.path.exists(s) and s not in gone]
@@ -3386,7 +3758,13 @@ class App:
     def _on_an_done(self, rep):
         self._stop_bar(rep is not None)
         if rep is None:
-            self.status.set("análisis cancelado.")
+            if self.cancel.is_set():
+                self.status.set("análisis cancelado.")
+            else:
+                self.flash = "error"
+                self.an_error = ("No pude terminar el análisis. Fijate que el disco siga conectado y que tengas "
+                                 "permiso sobre esa carpeta, o elegí otra.")
+                self.status.set("el análisis se cortó.")
             self._finish()
             return
         self.report = rep
@@ -3397,13 +3775,16 @@ class App:
         if rep.errors:
             self._write("info", f"{rep.errors} carpetas/archivos sin permiso de lectura (normal en carpetas de sistema).")
         self.step["clean"] = 1
-        self.root.bell()
+        self.flash = "listo"
+        self._bell()
         self._finish()
 
     def _on_del_done(self, res):
         self._stop_bar()
         gone = set(res["deleted"])
         lvl = "warn" if res["errors"] else "ok"
+        self.flash = "aviso" if res["errors"] else "listo"
+        self._gesture = True
         self._write(lvl, f"✔ borrado · {len(gone)} elemento(s) · LIBERADO {human(res['freed'])}"
                          + (" · papelera vaciada" if res.get("bin") else "")
                          + (f" · {res['errors']} con problemas" if res["errors"] else ""))
@@ -3436,6 +3817,7 @@ def main():
         windll.shell32.SetCurrentProcessExplicitAppUserModelID("Teskadev.LimpiaGuarda")
     except Exception:  # noqa: BLE001
         pass
+    load_fonts()    # antes de crear la ventana: en Mac, Tk lee las familias al arrancar
     dnd_files = None
     try:
         from tkinterdnd2 import TkinterDnD, DND_FILES

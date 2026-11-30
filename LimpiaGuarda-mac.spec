@@ -6,7 +6,7 @@ from PyInstaller.utils.hooks import collect_all
 VERSION = re.search(r'^VERSION = "(.+)"', open("limpia_guarda.py", encoding="utf-8").read(), re.M).group(1)
 
 datas, binaries, hiddenimports = collect_all("tkinterdnd2")
-datas += [("limpiateska.png", ".")]
+datas += [("limpiaguarda.png", "."), ("fuentes", "fuentes")]
 
 a = Analysis(["limpia_guarda.py"], datas=datas, binaries=binaries, hiddenimports=hiddenimports)
 pyz = PYZ(a.pure)
@@ -15,7 +15,7 @@ coll = COLLECT(exe, a.binaries, a.datas, name="LimpiaGuarda")
 app = BUNDLE(
     coll,
     name="LimpiaGuarda.app",
-    icon="limpiateska.icns",
+    icon="limpiaguarda.icns",
     bundle_identifier="com.teskadev.limpiaguarda",
     info_plist={
         "CFBundleDisplayName": "Limpia&Guarda",

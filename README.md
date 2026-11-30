@@ -1,4 +1,4 @@
-# ▓▒░ Limpia&Guarda v1.0.1 · by Teskadev
+# Limpia&Guarda v1.0.1 · TESKADEV
 
 **Analizá** qué te come el disco → **limpiá** lo que sobra → **guardá en el HDD** externo lo que no usás (verificado con SHA-256).
 Sin fe, con hashes.
@@ -36,17 +36,17 @@ Diferencias con Windows:
 - **Papelera**: se vacía a través del Finder. La primera vez macOS pregunta si LimpiaGuarda puede controlar el Finder.
 - **Temporales**: la carpeta temporal de tu usuario (`$TMPDIR`). **Caches**: pip, npm, Yarn, Homebrew, VS Code y Cursor en `~/Library`.
 - **Nunca toca** `~/Library`, `/System`, `/Applications`, ni lo de adentro de "paquetes" como la biblioteca de Fotos o de Música (se cuentan, pero no se recomiendan). Los proyectos `.logicx`, `.band` y `.fcpbundle` se tratan como proyectos de DAW/video.
-- Los archivos de iCloud/OneDrive que están solo en la nube no se cuentan ni se tocan, y GUARDAR avisa si algo está dentro de iCloud Drive.
+- Los archivos de iCloud/OneDrive que están solo en la nube no se cuentan ni se tocan, y BACKUP avisa si algo está dentro de iCloud Drive.
 
 También se puede correr desde una Mac con Python: `python3 limpia_guarda.py` (con Homebrew hace falta `brew install python-tk`).
 
 ## La interfaz (v1.0)
 
-Cuatro pestañas: **limpiar**, **guardar en hdd**, **explorar** y **auto**. Las que hacen algo funcionan como un asistente: una pregunta por pantalla, un botón principal y arriba una barrita que dice en qué paso estás. Lo avanzado no desaparece, queda a un clic ("opciones", "ver", explorar).
+Cuatro pestañas: **limpiar**, **backup**, **explorar** y **auto**. Las que hacen algo funcionan como un asistente: una pregunta por pantalla, un botón principal y arriba una barrita que dice en qué paso estás. Lo avanzado no desaparece, queda a un clic ("opciones", "ver", explorar).
 
-Colores: **verde** es lo principal (botones, pestaña activa, limpiar y listo), **naranja** son los números y los avisos, **celeste** es todo lo del HDD y **rojo** es borrar o error.
+Colores: **verde** es la acción principal y lo activo, **ámbar** son los avisos y lo que hay que revisar, **rojo** es borrar o error y **celeste** es el disco y todo lo del HDD. Salen de `teska_tokens.py` (copia generada de la identidad: no editar a mano). Las tipografías (Geist, JetBrains Mono y Archivo, licencia OFL) están en `fuentes/` y se registran solo mientras la app está abierta.
 
-- Arriba a la derecha está siempre lo **liberado** en total y el **hdd** elegido (clic para cambiarlo).
+- En la pantalla de arriba están siempre el disco, lo **liberado** en total y el **hdd** elegido (clic para cambiarlo).
 - El **log** completo está en el link chiquito a la derecha de las pestañas, o haciendo clic en la última línea de abajo.
 - Atajos: **Enter** sigue al próximo paso · **Esc** vuelve un paso (o cancela lo que está corriendo) · **F5** analiza · **Ctrl+1…4** cambia de pestaña (Cmd en Mac).
 
@@ -62,7 +62,7 @@ Colores: **verde** es lo principal (botones, pestaña activa, limpiar y listo), 
 ### Duplicados
 De cada grupo de copias idénticas se conserva siempre la más vieja. En explorar → recomendado cada original aparece como "✔ se conserva: …" con sus copias abajo, y cada copia dice **MISMA carpeta** u **OTRA carpeta**. Elegir un grupo marca solo sus copias, nunca el original.
 
-## guardar en hdd
+## backup
 
 1. **¿Dónde está tu disco externo?** El HDD, o una carpeta adentro (tipo `E:\Guardado`). Se recuerda.
 2. **¿Qué mando al HDD?** Las sugerencias del análisis (proyectos de DAW/video sin tocar hace +6 meses, **como carpeta entera** para no romper los samples, y WAV/video/RAW de 20 MB o más sin tocar hace +6 meses) más lo que sumes con **+ carpeta**, **+ archivos** o arrastrando.
@@ -71,13 +71,13 @@ De cada grupo de copias idénticas se conserva siempre la más vieja. En explora
 ## explorar
 
 Para mirar a fondo. Arriba elegís la vista:
-- **mapa**: bloques tipo WizTree, cada rectángulo es del tamaño de lo que ocupa. Clic selecciona, doble clic entra a la carpeta, clic derecho o ▲ SUBIR vuelve. Los colores marcan el tipo (media/RAW, proyectos DAW, instaladores/comprimidos, otros). Lo de menos de 512 KB se junta en "otros".
-- **recomendado**: lo mismo que limpiar y guardar, ítem por ítem.
+- **mapa**: bloques tipo WizTree, cada rectángulo es del tamaño de lo que ocupa. Clic selecciona, doble clic entra a la carpeta, clic derecho o ▲ subir vuelve. Los colores marcan el tipo (media/RAW, proyectos DAW, instaladores/comprimidos, otros). Lo de menos de 512 KB se junta en "otros".
+- **recomendado**: lo mismo que limpiar y backup, ítem por ítem.
 - **archivos pesados**: los 100 archivos más grandes. Los de programas o sistema aparecen en gris.
 - **carpetas**: qué carpeta ocupa más, con el porcentaje y sus subcarpetas.
 
 Seleccionás (Ctrl o Shift para varias) y elegís:
-- **guardar en hdd**: lo suma al paso 2 de guardar en hdd, con ruta completa y el filtro en *todo*, así un proyecto no queda mitad en la PC y mitad en el HDD.
+- **sumar a backup**: lo suma al paso 2 de backup, con ruta completa y el filtro en *todo*, así un proyecto no queda mitad en la PC y mitad en el HDD.
 - **borrar**: borra para siempre, con confirmación y log en `C:\Users\<vos>\LimpiaGuarda_logs\`.
 - **abrir ubicación**: abre el Explorador con el archivo marcado.
 
@@ -101,7 +101,7 @@ Además, la app se niega a borrar la raíz de un disco, tu carpeta de usuario, E
 
 Dos tareas pueden correr solas con el **Programador de tareas de Windows**, aunque la app esté cerrada. No abren ninguna ventana.
 - **Limpieza semanal**: lo mismo que limpiar con lo marcado de entrada.
-- **Sesiones viejas**: lo mismo que guardar en hdd con las sugerencias.
+- **Sesiones viejas**: lo mismo que backup con las sugerencias.
 
 1. **¿Qué querés que haga solo?** Elegí la tarea; al lado ves si ya está programada.
 2. **¿Cuándo?** (*cada domingo…* o *el día 1 de cada mes*) y la hora. Ahí mismo dice qué va a hacer sin preguntar. **programar** la registra en la carpeta `LimpiaGuarda` del Programador, con la carpeta y el HDD que tengas elegidos en ese momento.

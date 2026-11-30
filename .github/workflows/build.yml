@@ -124,7 +124,7 @@ jobs:
       - name: Armar la app
         run: |
           python -m pip install pyinstaller tkinterdnd2
-          python -m PyInstaller --noconfirm --windowed --name LimpiaGuarda --collect-all tkinterdnd2 --icon limpiateska.ico --add-data "limpiateska.ico;." limpia_guarda.py
+          python -m PyInstaller --noconfirm --windowed --name LimpiaGuarda --collect-all tkinterdnd2 --icon limpiaguarda.ico --add-data "limpiaguarda.ico;." --add-data "fuentes;fuentes" limpia_guarda.py
 
       - name: Armar el instalador (Inno Setup)
         shell: pwsh
