@@ -57,7 +57,9 @@ SKIP_DIRS = {"$RECYCLE.BIN", "System Volume Information", LOG_DIR, LEGACY_LOG_DI
              # carpetas internas de macOS (también aparecen en discos externos usados en una Mac)
              ".Trash", ".Trashes", ".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100", ".TemporaryItems"}
 # Mac: rutas que no se recorren al analizar "/" (otros discos, el volumen de datos repetido, dispositivos)
-SKIP_ABS = {"/System/Volumes", "/Volumes", "/dev", "/net", "/home", "/cores"} if IS_MAC else set()
+SKIP_ABS = {"/System/Volumes", "/Volumes", "/dev", "/net", "/home", "/cores",
+            # Google Drive, Dropbox, OneDrive: listarlas puede quedar esperando a internet y nunca se recomiendan
+            str(Path.home() / "Library" / "CloudStorage")} if IS_MAC else set()
 MAC_TRASH = Path.home() / ".Trash"
 AGE_OPTIONS = [("todo", 0), ("+1 mes", 30), ("+3 meses", 90), ("+6 meses", 180), ("+1 año", 365), ("+2 años", 730)]
 BIN_PATH = "::papelera::"
@@ -100,7 +102,7 @@ def age_txt(mtime: float, now: float | None = None) -> str:
     return f"{a:.1f} años".replace(".0 ", " ")
 
 
-def hash_file(path, cancel=None) -> str:
+def hash_file(path, cancel=None, on_chunk=None) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
         while True:
@@ -110,6 +112,8 @@ def hash_file(path, cancel=None) -> str:
             if cancel is not None and cancel.is_set():
                 raise Cancelled()
             h.update(chunk)
+            if on_chunk is not None:
+                on_chunk(len(chunk))
     return h.hexdigest()
 
 
@@ -626,6 +630,8 @@ class Report:
     recs: list = field(default_factory=list)
     tree: MapNode | None = None                     # para el mapa visual
     created: float = 0.0
+    dups_partial: bool = False                      # la búsqueda de duplicados llegó al tope de tiempo
+    skipped_mounts: list = field(default_factory=list)   # otros discos montados adentro, no recorridos
 
     def by_safety(self, safety) -> int:
         return sum(r.size for r in self.recs if r.safety == safety)
@@ -735,14 +741,42 @@ def empty_recycle_bin() -> bool:
         return False
 
 
+DUP_SECS = 300      # tope de tiempo para buscar duplicados (leer enteros archivos grandes puede llevar horas)
+STALL_SECS = 20     # una carpeta que no contesta en este tiempo se avisa en pantalla
+
+
+class _DupTimeout(Exception):
+    pass
+
+
+def _mac_materialize(mode):
+    """Mac: con mode=1, leer algo que está solo en la nube falla al toque en vez de esperar la descarga.
+    Vale solo para el hilo que lo llama. mode=0 vuelve a lo normal."""
+    if not IS_MAC:
+        return
+    try:
+        import ctypes
+        # setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, mode)
+        ctypes.CDLL(None).setiopolicy_np(3, 1, mode)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class Analyzer:
     """Recorre una carpeta una sola vez y arma tops + recomendaciones."""
 
     def __init__(self, root, cancel=None, progress=None, now=None, downloads=None, temp_dirs=None,
                  cache_dirs=None, top_n=100, old_days=180, dep_days=30, dl_days=30,
                  dup_min=1 << 20, media_min=20 << 20, recycle=True, find_dups=True, map_tree=True,
-                 map_min=512 << 10, map_k=40):
+                 map_min=512 << 10, map_k=40, dup_secs=DUP_SECS):
         self.root = os.path.abspath(str(root))
+        if IS_MAC:  # "/Volumes/Macintosh HD" es un link a "/": sin resolverlo se recorre el disco dos veces
+            self.root = os.path.realpath(self.root)
+        self.dup_secs, self.dups_partial = dup_secs, False
+        self.skipped_mounts: list = []
+        self.devs = self._own_devs(self.root) if IS_MAC else None   # discos que se recorren (None = todos)
+        self._seen_dirs: set = set()
+        self._at = (time.monotonic(), self.root)     # última carpeta que se empezó a leer
         self.find_dups, self.map_on = find_dups, map_tree
         self.map_min, self.map_k = map_min, map_k
         self.cancel = cancel or threading.Event()
@@ -772,7 +806,36 @@ class Analyzer:
         self._last = 0.0
 
     # ── recorrido
+    @staticmethod
+    def _own_devs(root):
+        """El disco de la carpeta. En Mac, "/" son dos volúmenes unidos (sistema y datos)."""
+        devs = set()
+        try:
+            devs.add(os.stat(root).st_dev)
+            pair = {os.stat(p).st_dev for p in ("/", "/System/Volumes/Data")}
+            if devs & pair:
+                devs |= pair
+        except OSError:
+            pass
+        return devs or None
+
+    def _enter_dir(self, path, st) -> bool:
+        """False si no hay que entrar: ya se recorrió, es otro disco o está solo en la nube."""
+        if getattr(st, "st_flags", 0) & SF_DATALESS:
+            self.cloud += 1  # listarla haría que macOS la baje de internet
+            return False
+        if self.devs is not None and st.st_dev not in self.devs:
+            self.skipped_mounts.append(str(path))  # disco externo, de red o Time Machine montado adentro
+            return False
+        if st.st_ino:  # en Windows scandir no lo informa (0)
+            key = (st.st_dev, st.st_ino)
+            if key in self._seen_dirs:
+                return False
+            self._seen_dirs.add(key)
+        return True
+
     def _tick(self, path, extra=""):
+        self._at = (time.monotonic(), str(path))
         t = time.time()
         if t - self._last > 0.25:
             self._last = t
@@ -859,6 +922,8 @@ class Analyzer:
             name, n = e.name, _norm(e.path)
             if name in SKIP_DIRS or (SKIP_ABS and e.path in SKIP_ABS):
                 continue
+            if not self._enter_dir(e.path, st):
+                continue
             if n in self.special:
                 s, nw = self._special(n, depth + 1, kids)
             elif not count_only and name in CACHE_DIRS:
@@ -906,6 +971,8 @@ class Analyzer:
                 if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT:
                     continue
                 if stat.S_ISDIR(st.st_mode):
+                    if not self._enter_dir(e.path, st):
+                        continue
                     s, nw = self.walk(e.path, depth + 1, True, out=kids)
                     nw = max(nw, st.st_mtime)
                 elif stat.S_ISREG(st.st_mode):
@@ -945,28 +1012,53 @@ class Analyzer:
     # ── duplicados
     def _dups(self):
         groups = [(size, v) for size, v in self.by_size.items() if len(v) > 1]
-        for i, (size, files) in enumerate(groups):
-            if self.cancel.is_set():
-                raise Cancelled()
-            self._tick(files[0][0], f" · duplicados {i + 1}/{len(groups)}")
-            by_part = defaultdict(list)
-            for f in files:
-                try:
-                    by_part[partial_hash(f[0], size)].append(f)
-                except OSError:
-                    continue
-            for cands in by_part.values():
-                if len(cands) < 2:
-                    continue
-                by_full = defaultdict(list)
-                for f in cands:
+        groups.sort(key=lambda g: -g[0] * (len(g[1]) - 1))  # primero donde más espacio hay para recuperar
+        end = time.monotonic() + self.dup_secs
+        read = 0
+
+        def on_chunk(n):
+            nonlocal read
+            read += n
+            self._tick(cur, f" · duplicados {i + 1}/{len(groups)} · leídos {human(read)}")
+            if time.monotonic() > end:
+                raise _DupTimeout()
+
+        i, cur = 0, ""
+        try:
+            for i, (size, files) in enumerate(groups):
+                if self.cancel.is_set():
+                    raise Cancelled()
+                if time.monotonic() > end:
+                    raise _DupTimeout()
+                by_part = defaultdict(list)
+                ids = set()
+                for f in files:
+                    cur = f[0]
+                    on_chunk(0)
                     try:
-                        by_full[hash_file(f[0], self.cancel)].append(f)
+                        st = os.stat(f[0])
+                        if st.st_ino:  # el mismo archivo con dos rutas NO es un duplicado: borrar una lo perdería
+                            if (st.st_dev, st.st_ino) in ids:
+                                continue
+                            ids.add((st.st_dev, st.st_ino))
+                        by_part[partial_hash(f[0], size)].append(f)
                     except OSError:
                         continue
-                for same in by_full.values():
-                    if len(same) > 1:
-                        self._dup_group(same, size)
+                for cands in by_part.values():
+                    if len(cands) < 2:
+                        continue
+                    by_full = defaultdict(list)
+                    for f in cands:
+                        cur = f[0]
+                        try:
+                            by_full[hash_file(f[0], self.cancel, on_chunk)].append(f)
+                        except OSError:
+                            continue
+                    for same in by_full.values():
+                        if len(same) > 1:
+                            self._dup_group(same, size)
+        except _DupTimeout:
+            self.dups_partial = True  # lo encontrado hasta acá sirve: cada grupo se comparó entero
 
     def _dup_group(self, same, size):
         free = sorted([f for f in same if not f[2]], key=lambda f: (f[1], len(f[0])))  # fuera de proyectos
@@ -1001,6 +1093,7 @@ class Analyzer:
         rep.recs = [r for r in self.recs.values() if r.items]
         rep.total, rep.n_files, rep.n_dirs = total, self.n_files, self.n_dirs
         rep.cloud, rep.errors = self.cloud, self.errors
+        rep.dups_partial, rep.skipped_mounts = self.dups_partial, self.skipped_mounts
         rep.top_files = [(s, mt, p, co) for s, p, mt, co in sorted(self.heap, reverse=True)]
         d1 = sorted(((p, s) for p, (s, d) in self.dir_sizes.items() if d == 1), key=lambda x: -x[1])
         kids = defaultdict(list)
@@ -1014,7 +1107,24 @@ class Analyzer:
 
 
 def analyze(root, cancel=None, progress=None, **kw) -> Report:
-    return Analyzer(root, cancel, progress, **kw).run()
+    an = Analyzer(root, cancel, progress, **kw)
+    stop = threading.Event()
+
+    def watch():  # si el sistema no contesta, que se vea dónde está parado
+        while not stop.wait(2):
+            t, path = an._at
+            secs = int(time.monotonic() - t)
+            if secs >= STALL_SECS:
+                hint = "fijate si hay un cartel de permiso de macOS" if IS_MAC else "el disco no contesta"
+                an.progress(f"hace {secs} s que espero esta carpeta ({hint}) · {path[-68:]}")
+
+    threading.Thread(target=watch, daemon=True).start()
+    _mac_materialize(1)
+    try:
+        return an.run()
+    finally:
+        _mac_materialize(0)
+        stop.set()
 
 
 # ───────────────────────────── motor: BORRADO ─────────────────────────────
@@ -3803,6 +3913,12 @@ class App:
         self._refresh_disk()
         self.status.set(f"análisis listo en {rep.elapsed:.1f}s · {rep.n_dirs:,} carpetas".replace(",", "."))
         self._write("ok", "✔ " + self._summary())
+        if rep.dups_partial:
+            self._write("warn", f"duplicados: frené a los {DUP_SECS // 60} minutos y muestro lo encontrado hasta ahí. "
+                                "Para buscar el resto, analizá una carpeta más chica.")
+        if rep.skipped_mounts:
+            self._write("info", f"otros discos montados adentro, no analizados: {', '.join(rep.skipped_mounts[:5])}. "
+                                "Si querés revisarlos, elegilos aparte.")
         if rep.errors:
             self._write("info", f"{rep.errors} carpetas/archivos sin permiso de lectura (normal en carpetas de sistema).")
         self.step["clean"] = 1

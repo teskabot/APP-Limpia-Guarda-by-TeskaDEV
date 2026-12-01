@@ -61,6 +61,29 @@ jobs:
           print("vault ok")
           EOF
 
+      - name: Analizar el disco entero (tiene que terminar)
+        timeout-minutes: 30
+        run: |
+          python - <<'EOF'
+          import os
+          import limpia_guarda as lg
+          res = {}
+          for root in ("/", "/System/Volumes/Data"):
+              rep = lg.analyze(root, dup_secs=60)
+              print(root, lg.human(rep.total), rep.n_files, "archivos en", round(rep.elapsed), "s · duplicados a medias:",
+                    rep.dups_partial, "· otros discos:", rep.skipped_mounts[:5], flush=True)
+              res[root] = rep
+              for r in rep.recs:
+                  for i in r.items:
+                      if i.ref and os.path.exists(i.path) and os.path.exists(i.ref):
+                          assert not os.path.samefile(i.path, i.ref), (i.path, i.ref)
+          link = next((os.path.join("/Volumes", d) for d in os.listdir("/Volumes")
+                       if os.path.realpath(os.path.join("/Volumes", d)) == "/"), None)
+          print("link al disco de arranque:", link)
+          if link:
+              assert lg.Analyzer(link).root == "/"
+          EOF
+
       - name: Prueba de tareas programadas (launchd)
         continue-on-error: true   # si falla, se ve como aviso pero el instalador se arma igual
         run: |
