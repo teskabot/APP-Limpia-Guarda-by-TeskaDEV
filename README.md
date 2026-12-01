@@ -1,4 +1,4 @@
-# Limpia&Guarda v1.1.0 · TESKADEV
+# Limpia&Guarda v1.1.1 · TESKADEV
 
 **Analizá** qué te come el disco → **limpiá** lo que sobra → **guardá en el HDD** externo lo que no usás (verificado con SHA-256).
 Sin fe, con hashes.

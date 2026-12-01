@@ -37,7 +37,7 @@ IS_WIN = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 
 APP_NAME = "Limpia&Guarda"
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 CHUNK = 8 * 1024 * 1024
 TMP_SUFFIX = ".lgpart"
 LOG_DIR = "_limpiaguarda_logs"
