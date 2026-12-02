@@ -126,7 +126,15 @@ jobs:
           mkdir dmg
           cp -R dist/LimpiaGuarda.app dmg/
           ln -s /Applications dmg/Aplicaciones
-          hdiutil create -volname "Limpia&Guarda" -srcfolder dmg -ov -format UDZO "LimpiaGuarda-Mac-${{ matrix.arch }}.dmg"
+          # en las Mac de GitHub hdiutil a veces falla con "Resource busy": se reintenta hasta 5 veces
+          for i in 1 2 3 4 5; do
+            if hdiutil create -volname "Limpia&Guarda" -srcfolder dmg -ov -format UDZO "LimpiaGuarda-Mac-${{ matrix.arch }}.dmg"; then
+              break
+            fi
+            if [ "$i" = 5 ]; then echo "hdiutil falló 5 veces"; exit 1; fi
+            echo "hdiutil falló (intento $i de 5), reintento en $((i * 10)) s"
+            sleep $((i * 10))
+          done
 
       - uses: actions/upload-artifact@v7
         with:
